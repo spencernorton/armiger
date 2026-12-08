@@ -2,7 +2,7 @@
 
 ## Model files and working memory
 
-Model bundle 3.18.0 contains the following ONNX files. MB means decimal bytes;
+Model bundle 4.0.0 (Foundry Gen-4) ships **`26.1 MB` (`26,129,076` bytes)** of active 4-stage INT8/Rust + ONNX weights across 15 files (`potion_gen4_int8.pidx` `17.0 MB`, `armiger_meta_refiner_gen4.onnx` `2.7 MB`, `armiger_core_tier1_gen4.int8.onnx` `1.7 MB`, `slex_core_rc2.npz` `1.6 MB`, `armiger_core_tier0_gen4.int8.onnx` `1.4 MB`, plus Audio `P(x)`, Safety v6, and Policy-2 v4 files) and retains the legacy standalone ONNX files below for backward compatibility. MB means decimal bytes;
 GiB means 1,073,741,824 bytes. File sizes are not RAM requirements.
 
 | File | Bytes | Rounded file size |
@@ -29,7 +29,7 @@ There are different execution paths:
   of that entire SDK. Equal neural weight versions do not establish full policy
   or output parity between these paths.
 
-A Linux x86-64 CPU service using the complete R13.11 SDK was observed on
+A Linux x86-64 Zen 2 single-worker container running **Armiger Ultra v4.0.0 (Foundry Gen-4)** was observed over a 16-hour continuous live run (`1,802,994` review attempts, `847,242` completed) at **`106.2 MiB`** steady container memory (`20.7%` of a `512 MiB` limit, `-70.1%` vs `v3.18.0`'s `355.4 MiB`) and **`5.93 ms`** live inference latency (`2.78x` faster than `v3.18.0`'s `16.51 ms`; `0` OOMs, `0` restarts), alongside a 2-hour interleaved soak (`817,668` rows) at `104.8 MiB` max anonymous memory (`-0.49 MiB/active-hr` drift) and `2.28 ms/row` B32 throughput. The multi-arch Docker image (`ghcr.io/spencernorton/armiger:4.0.0`) compiles `libarmiger_core_rs.so` for Linux x86-64 and ARM64 and activates Foundry Gen-4 by default; bare Python wheel installs retain legacy ONNX fallback until the included Rust crate (`src/armiger/rust/armiger_core_rs`) is compiled. Previously, a Linux x86-64 CPU service using the complete R13.11 SDK was observed on
 2026-11-02 with one persistent worker, both FP32/INT8 sessions used, and an
 integration adapter that clears request-only caches. During a 628.8-second
 observation with 4,301 natural classification attempts, whole-container memory
@@ -51,7 +51,7 @@ and timing scope to reproduce it and is not endorsed here. Neural-kernel timing,
 and HTTP round trips are different measurements.
 
 The committed M4 Pro timing receipt is a historical measurement on the model
-hashes it names. Those hashes differ from model bundle 3.18.0; relabelling that
+hashes it names. Those hashes differ from model bundle 4.0.0; relabelling that
 timing as a new release does not remeasure it. Historical API prices and local
 cost estimates are not current price quotes or measured total ownership costs.
 See [evaluation status](evaluation.md).

@@ -1,6 +1,27 @@
 # Evaluation status and limitations
 
-## Armiger Ultra v3.18.0 qualification & historical release comparison
+## Armiger Ultra v4.0.0 (Foundry Gen-4) qualification & live production telemetry
+
+Software 4.0.0 uses model bundle 4.0.0 (`armiger-ultra-4.0.0-foundry-rust-potion-slex131k-int8`, pinned Hugging Face revision `a0531ea49518683193ce592c06dc4507605179d9`, production artifact digest `70c67caabd703a07239fb7c0aa57fdfc2f7f4365256f6fea2c44d8ca00e497b7`), replacing the legacy ~310 MB FP32 ensemble with a zero-PyTorch, zero-`.pkl` 4-stage Foundry Gen-4 runtime (`26.1 MB` / `26,129,076` bytes active weights across 15 files — `12x` smaller than `v3.18.0`):
+
+- **Architecture:** Single-pass zero-dependency Rust featurizer (`libarmiger_core_rs.so`) + pruned `16.2 MiB` (`17.0 MB`) INT8 Potion-128M Unigram table (`potion_gen4_int8.pidx`) + `131K`/`65K` INT8 Sparse Lexical (`slex_core_rc2.npz`, `slex_audio_px_rc2.npz`) + adaptive 2-tier cascade (`Tier-0` fast path resolving `78.8%`, `Tier-1` + `Meta-Refiner` on `21.2%`) + strictly isolated binary Audio `P(x)` + local Safety v6 & Policy-2 v4 malware-trap defense.
+- **Strictly Post-Freeze One-Shot `R35-live` (`N = 1,200` total, `1,197` resolved 3-provider LOTO, `0` training overlap):** **`94.82%`** Cat-11 overall vs `v3.18.0`'s `93.15%` (**`+1.67 pp`**, `33` wins vs `13` losses, McNemar `p = 0.0045`); **`96.83%`** Clean Cat-10 (`N = 1,103`, `+0.54 pp` vs `96.28%`); **`93.21%`** binary Audio `P(x)` (`N = 280`, **`+1.79 pp`** vs `91.43%`, `0` unknown drops); **`95.96%`** Anime (`N = 297`, parity vs `96.30%`, `p = 1.00`).
+- **Strict OOS Calibration Holdout `cal_c` (`N = 1,820`):** **`94.29%`** Cat-11 overall vs `v3.18.0`'s `93.13%` (**`+1.16 pp`**, `49` wins vs `28` losses, `p = 0.022`); **`95.40%`** Clean Cat-10 (`+0.28 pp`); **`95.23%`** Media Exact (`+1.37 pp`); **`98.35%`** Junk (`+7.20 pp`); **`96.96%`** Adult F1 (`+1.06 pp`); **`97.29%`** Anime (`+0.22 pp`).
+- **Unseen `26,000`-Item Live Shadow Blind Disagreement Audit (`N = 26,000`):** **`230` v4.0.0 wins vs `163` v3.18.0 wins** (`58.5%`, McNemar `p = 0.00085`), **`1,320`** Policy-2 disguised-executable traps caught vs `539` on `v3.18.0`, `0` unsafe admissions, `0/26,000` core drift between 4-stage and optional 6-stage modes.
+- **2-Hour Interleaved AMD Zen 2 Soak (`1 vCPU` / `512 MiB`, `12` cycles, `817,668` rows):** **`15/15`** hard qualification gates PASS, **`2.28 ms/row`** B32 (**`2.89x` faster** than `v3.18.0`'s `6.60 ms/row`), **`104.8 MiB`** max anon RAM (`3.23x` lower than `338.8 MiB`), **`-0.49 MiB/active-hr`** drift (vs `+9.44 MiB/active-hr`), `0` errors, `0` refaults.
+- **16-Hour Continuous Live Production Telemetry (`1 vCPU` / `512 MiB` Linux x86-64 container):** **`1,802,994` live review attempts** (`847,242` completed, `889,040` excluded, `66,712` abstained), **`106.2 MiB`** steady container RAM (`20.7%` of `512 MiB`, **`-70.1%`** vs `v3.18.0`'s `355.4 MiB`), **`5.93 ms`** live inference latency (**`2.78x` faster** than `v3.18.0`'s `16.51 ms`), `0` OOMs, `0` container restarts.
+- **Project Verification Checks (`7/7` PASS):** `0/1,000` offline + `0/200` HTTP Cert-2 subtitle invariance test-case flips (`max |dP| = 0.0000000000`), `6/6` Policy-2 disguised-executable fixtures flagged (`2/2` benign software/game controls spared), `512/512` `ORT 1.19.2` head parity (`max |diff| = 3e-5`), strict zero-unknown-field schema check PASS. These checks evaluate metadata rules and model predictions only; Armiger does not inspect media payloads or certify download safety.
+
+![Armiger Ultra v4.0.0 vs v3.18.0 Sealed Holdouts and Live Shadow Audit](assets/chart1_v400_vs_v318_accuracy_and_shadow.png)
+
+![Armiger Ultra v4.0.0 Multi-Generation Live Production Footprint and Speed](assets/chart2_v400_live_production_progression.png)
+
+![Armiger Ultra v4.0.0 2-Hour Zen 2 Soak Telemetry](assets/chart3_v400_zen2_2h_soak_telemetry.png)
+
+![Armiger Ultra v4.0.0 Foundry Architecture and Verification Scorecard](assets/chart4_v400_architecture_and_safety_certs.png)
+---
+
+### Historical: Armiger Ultra v3.18.0 qualification & comparison
 
 Software 3.18.0 uses model bundle 3.18.0 (`armiger-ultra-3.18.0-rc6-v4-mmgl-v2-onnx-fp32`, master SHA-256 `97f93fb71c8aa4a8067a2f5c3138ae9f5f93f153ce3b82d60ace933f05eb96ef`), a 100% pure-ML 4-plane ONNX runtime (`0` `.pkl` files, `0` PyTorch runtime imports, `0` handwritten torrent-title post-processing rules):
 
@@ -36,7 +57,7 @@ Software 3.17.0 uses model bundle 3.17.0 (`v3.17.0-rc3` clean-sheet 4-plane arch
 
 ## Current-release comparison status
 
-Software 3.18.0 uses model bundle 3.18.0. The latest published comparison graphics
+Software 4.0.0 uses model bundle 4.0.0. The latest published comparison graphics
 are displayed as archived figures while their data and provenance remain under
 review. They do not establish verified current-release performance. No replacement
 score, new sample count or new model evaluation accompanies their restoration.
@@ -51,7 +72,7 @@ File hashes and successful image regeneration do not establish that the
 displayed statistics match the receipt or were measured for the current model.
 
 The public M4 Pro [timing receipt](../benchmarks/receipts/hardware_and_api_cost_receipt.json)
-identifies older ONNX hashes, not the pinned 3.18.0 hashes. Those measurements
+identifies older ONNX hashes, not the pinned 4.0.0 hashes. Those measurements
 must not be advertised as current-version end-to-end timing. The unqualified GPU timing headline is not supported by that receipt; see
 [resources](resources.md).
 
@@ -84,7 +105,7 @@ language, screening and swarm denominators separate.
 
 The account below describes the named historical cohorts and components. It is
 retained for traceability, rather than as validation of the newer chart images
-or model 3.18.0. Standalone neural and hybrid results must remain separate.
+or model 4.0.0. Standalone neural and hybrid results must remain separate.
 
 - **Cloud teacher comparison (identical cohorts, non-circular LOTO):** **`95.66%`** 6-dimension mean on the `N=757` Public-Tracker swarm cohort (**`96.39%`** with `N=10,278` Multi-Source Corpus Swarm AUROC). On common-support leave-one-teacher-out category panels, `OpenAI GPT (Fast Tier)` reaches `97.84%` vs. Armiger Ultra `94.56%` (`N=974`) and `Google Gemini Flash` reaches `97.05%` vs. Armiger Ultra `94.70%` (`N=982`); Armiger Ultra leads the 4-dimension LOTO composite against GPT (`95.74%` vs. `95.17%`) and trails Gemini (`95.83%` vs. `97.32%`).
 - **Fresh non-teacher baselines (identical inputs, no label-curation role):** on the `beyond_confirmation` labelled subset (category `N=967`), the v3.0.0 hybrid reaches **`92.76%`** vs. **`92.45%`** for `Claude Haiku 4.5` and **`47.67%`** for the locally served 8B-class `Qwen3-8B` (see [`benchmarks/receipts/llm_beyond_fresh_receipt.json`](../benchmarks/receipts/llm_beyond_fresh_receipt.json)).

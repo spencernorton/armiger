@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "armiger"
-version = "3.18.0"
+version = "4.0.0"
 description = "Local ONNX classification of torrent and media metadata with optional enrichment"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -46,7 +46,7 @@ Legal = "https://github.com/spencernorton/armiger/blob/main/.github/LEGAL.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["armiger"]
+include = ["armiger", "armiger.*"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

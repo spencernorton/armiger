@@ -10,9 +10,27 @@ from urllib.request import urlopen
 
 MANIFEST = json.loads(Path(__file__).with_name("model_manifest.json").read_text())
 _COMMON = ("config.json", "vocab.json", "calibration.json")
+_GEN4_CORE = (
+    "armiger_audio_meta_gen4.onnx",
+    "armiger_audio_p_gen4.int8.onnx",
+    "armiger_core_tier0_gen4.int8.onnx",
+    "armiger_core_tier1_gen4.int8.onnx",
+    "armiger_meta_refiner_gen4.onnx",
+    "audio_px_centroids_rc2.npz",
+    "gen4_runtime_config.json",
+    "policy2_rider_v3.onnx",
+    "potion_centroids_gen4.npz",
+    "potion_gen4_int8.pidx",
+    "safety_lex_local_v6.npz",
+    "safety_potion_qwen_proj_v6.npz",
+    "safety_tier2_v6_local.onnx",
+    "slex_audio_px_rc2.npz",
+    "slex_core_rc2.npz",
+)
 PRESETS = {
     "cpu": (*_COMMON, "armiger.int8.onnx"),
-    "ultra": (*_COMMON, "armiger_ultra.fp32.onnx", "swarm_adapter.pt", "validated_zero_cue_catalog.json"),
+    "ultra": (*_COMMON, *_GEN4_CORE, "armiger_ultra.fp32.onnx", "swarm_adapter.pt", "validated_zero_cue_catalog.json"),
+    "foundry": (*_COMMON, *_GEN4_CORE),
     "all": tuple(MANIFEST["files"]),
 }
 VARIANT_ALIASES = {
@@ -20,6 +38,7 @@ VARIANT_ALIASES = {
     "armiger": "cpu",
     "fp32": "ultra",
     "armiger_ultra": "ultra",
+    "gen4": "foundry",
 }
 
 

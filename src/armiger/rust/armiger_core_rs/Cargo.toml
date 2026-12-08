@@ -1,0 +1,16 @@
+[package]
+name = "armiger_core_rs"
+version = "4.0.0"
+edition = "2021"
+description = "Zero-dependency single-pass UTF-8 featurizer, pruned INT8 Potion-128M Unigram lookup, and Cert-2 P(x) engine for Armiger Foundry Gen-4"
+
+[lib]
+name = "armiger_core_rs"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
