@@ -5,3 +5,6 @@
 !NOTICE
 !src/
 !src/**
+**/__pycache__
+*.pyc
+*.pyo

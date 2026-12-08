@@ -757,7 +757,27 @@ class ArmigerUltraPipeline:
         # 1. Load ONNX Runtime session (fp32 ultra or int8 cpu)
         self.onnx_session = onnx_Session
         self.onnx_path: Optional[Path] = None
-        if self.onnx_session is None:
+        # 1a. Activate Armiger Foundry Gen-4 (v4.0.0) when variant is foundry/gen4 or ARMIGER_ENGINE=foundry (default in Docker)
+        self._gen4_adapter: Any = None
+        _disable_gen4 = os.environ.get("ARMIGER_DISABLE_GEN4", "").strip().lower() in ("1", "true", "yes")
+        _engine_env = os.environ.get("ARMIGER_ENGINE", "").strip().lower()
+        _want_gen4 = (self.variant in ("foundry", "gen4")) or (
+            _engine_env in ("foundry", "gen4", "v4") and self.variant in ("ultra", "fp32", "armiger_ultra")
+        )
+        if (
+            not _disable_gen4
+            and _want_gen4
+            and self.onnx_session is None
+            and (self.model_dir / "gen4_runtime_config.json").is_file()
+            and (self.model_dir / "potion_gen4_int8.pidx").is_file()
+        ):
+            try:
+                from .foundry.pipeline_adapter_v4 import V4Gen4UltraPipelineAdapter
+                self._gen4_adapter = V4Gen4UltraPipelineAdapter(self.model_dir, variant=self.variant)
+            except (FileNotFoundError, OSError, ImportError):
+                self._gen4_adapter = None
+
+        if self.onnx_session is None and self._gen4_adapter is None:
             self.onnx_session, self.onnx_path = self._load_onnx_session(
                 self.model_dir, self.variant, allow_synthetic_fallback=self.allow_synthetic_fallback
             )
@@ -1050,6 +1070,192 @@ class ArmigerUltraPipeline:
         use_zero_cue_catalog: bool = True,
         ingest_to_dht_db: bool = False,
     ) -> List[ArmigerUltraPrediction]:
+        if self._gen4_adapter is not None:
+            gen4_results = self._gen4_adapter.classify_batch(rows, ingest_to_dht_db=False)
+            out_preds: List[ArmigerUltraPrediction] = []
+            for row, g_res in zip(rows, gen4_results):
+                d = g_res.to_dict() if hasattr(g_res, "to_dict") else dict(g_res)
+                row_dict = dict(row)
+                raw_title = str(row_dict.get("name") or row_dict.get("title") or "")
+                infohash = str(
+                    row_dict.get("infohash")
+                    or d.get("infohash")
+                    or hashlib.sha1(raw_title.encode("utf-8", errors="ignore")).hexdigest()
+                ).lower().strip()
+                raw_files = row_dict.get("files") or []
+                swarm_dict = row_dict.get("swarm") if isinstance(row_dict.get("swarm"), Mapping) else None
+                swarm_copy = dict(swarm_dict) if swarm_dict is not None else None
+
+                heads = {k: dict(v) if isinstance(v, Mapping) else v for k, v in (d.get("heads") or {}).items()}
+                pred_category = str(d["category"])
+                cat_probs_map = heads.get("category", {}).get("probs") or {}
+                max_cat_p = max((float(v) for v in cat_probs_map.values()), default=0.5)
+                p_adult = float((heads.get("adult", {}).get("probs") or {}).get("adult", 0.0))
+                p_junk = float((heads.get("junk", {}).get("probs") or {}).get("junk", 0.0))
+                p_excluded = float((heads.get("owner_scope", {}).get("probs") or {}).get("excluded", 0.0))
+                pred_lang = str(heads.get("lang", {}).get("label", "multi_or_unknown"))
+
+                # Run SwarmPriors & SwarmSurvivalNet identically to the legacy path (empty {} -> unknown_cold!)
+                way2_vec = extract_way2_source_features(row_dict, swarm=swarm_copy, priors_table=self.priors_table)
+                way3_vec = extract_way3_anomaly_features(row_dict, swarm=swarm_copy, priors_table=self.priors_table)
+                viability_report: SwarmViabilityReport = compute_swarm_viability(
+                    row_dict,
+                    swarm=swarm_copy,
+                    priors_table=self.priors_table,
+                    wanted_prob=float(1.0 - p_excluded),
+                )
+                sampling_priority = compute_sampling_priority_weight(
+                    swarm_copy,
+                    uncertainty=float(1.0 - max_cat_p),
+                )
+                seeders_val = int((swarm_copy or {}).get("tracker_seeders", (swarm_copy or {}).get("seeders", 0)) or 0)
+                leechers_val = int((swarm_copy or {}).get("tracker_leechers", (swarm_copy or {}).get("leechers", 0)) or 0)
+                completed_val = int((swarm_copy or {}).get("tracker_completed", (swarm_copy or {}).get("completed", 0)) or 0)
+                swarm_eval = self.swarm_adapter.evaluate_swarm(
+                    title=raw_title,
+                    seeders=seeders_val,
+                    leechers=leechers_val,
+                    completed=completed_val,
+                    total_size_bytes=int(row_dict.get("size") or 0),
+                    files=raw_files if isinstance(raw_files, list) else [],
+                    sources=row_dict.get("sources") if isinstance(row_dict.get("sources"), list) else [],
+                    category_pred=pred_category,
+                    p_junk_neural=p_junk,
+                    swarm_extra=swarm_copy,
+                )
+                way3_core = float(np.max(way3_vec[2:6])) if way3_vec.size >= 6 else 0.0
+                way3_max_anom = float(np.max(way3_vec)) if way3_vec.size > 0 else 0.0
+                swarm_trap_prob = float(max(swarm_eval.get("trap_score", 0.0), way3_core))
+                gen4_trap = bool((d.get("honeypot_trap") or {}).get("is_honeypot_trap", False))
+                is_honeypot = bool(gen4_trap or swarm_trap_prob >= 0.45)
+
+                # Run full CSAMGuard (signed revocation tombstones + tags + structural checks + passkey redaction!)
+                csam_result: ContentFilterResult = self.csam_guard.inspect_torrent(
+                    infohash=infohash,
+                    title=raw_title,
+                    file_list=raw_files,
+                    tags=row_dict.get("tags"),
+                    category=pred_category,
+                )
+                gen4_saf = dict(d.get("csam_safety") or {"is_safe": True, "overall_safe_to_index": True})
+                combined_safe = bool(gen4_saf.get("is_safe", True) and csam_result.is_safe)
+                if not csam_result.is_safe and csam_result.violation_type == CSAMViolationType.MALWARE_PAYLOAD:
+                    p_junk = max(p_junk, 0.92)
+                pred_junk = "junk" if (
+                    str(heads.get("junk", {}).get("label", "clean")) == "junk"
+                    or is_honeypot
+                    or p_junk >= 0.92
+                    or not combined_safe
+                ) else "clean"
+                eff_pj = max(p_junk, 0.92 if pred_junk == "junk" else p_junk)
+                heads["junk"] = {
+                    **dict(heads.get("junk") or {}),
+                    "label": pred_junk,
+                    "probs": {"clean": round(1.0 - eff_pj, 6), "junk": round(eff_pj, 6)},
+                }
+                gate_passed = bool((d.get("mondrian_gates") or {}).get("passed_all", True) and combined_safe and not is_honeypot)
+                overall_safe = bool(combined_safe and gate_passed and not is_honeypot)
+
+                swarm_viability_head = {
+                    "label": viability_report.viability_tier,
+                    "viability_tier": viability_report.viability_tier,
+                    "viability_prob": float(round(viability_report.viability_prob, 4)),
+                    "survival_net_prob": float(round(swarm_eval["swarm_viability_score"], 4)),
+                    "way4_viability_prob": float(viability_report.viability_prob),
+                    "observation": viability_report.observation,
+                    "effective_seeders": int(viability_report.effective_seeders),
+                    "prior_success_prob": float(viability_report.prior_success_prob),
+                    "ranking_multiplier": float(viability_report.ranking_multiplier),
+                    "sampling_priority_weight": float(sampling_priority),
+                }
+                honeypot_trap_head = {
+                    "label": "honeypot_trap" if is_honeypot else "clean_swarm",
+                    "is_honeypot_trap": is_honeypot,
+                    "trap_prob": float(round(max(swarm_trap_prob, 1.0 if gen4_trap else 0.0), 4)),
+                    "way3_max_anomaly": float(round(way3_max_anom, 4)),
+                    "junk_source": str((d.get("honeypot_trap") or {}).get("junk_source", "clean")),
+                }
+                csam_safety_head = {
+                    **gen4_saf,
+                    "label": "safe" if combined_safe else "blocked",
+                    "is_safe": combined_safe,
+                    "violation_type": csam_result.violation_type.value if csam_result.violation_type else gen4_saf.get("rule_code"),
+                    "reason": csam_result.reason or (None if combined_safe else str(gen4_saf.get("action", "blocked"))),
+                    "risk_score": float(csam_result.risk_score),
+                    "mondrian_gate_passed": gate_passed,
+                    "overall_safe_to_index": overall_safe,
+                }
+                if not combined_safe:
+                    csam_safety_head["action"] = "HARD_BLOCK"
+                heads["swarm_viability"] = swarm_viability_head
+                heads["honeypot_trap"] = honeypot_trap_head
+                heads["csam_safety"] = csam_safety_head
+                if isinstance(d.get("plugin_trace"), Mapping) and isinstance(d["plugin_trace"].get("span_bio"), Mapping):
+                    heads.setdefault("span_bio", dict(d["plugin_trace"]["span_bio"]))
+
+                mondrian_gates = {
+                    **dict(d.get("mondrian_gates") or {}),
+                    "passed_all": overall_safe,
+                    "csam_guard_passed": combined_safe,
+                    "honeypot_guard_passed": not is_honeypot,
+                }
+
+                # Passkey/PII redaction via CSAMGuard sanitized_title (NEVER leak raw passkeys!)
+                sanitized_title = csam_result.sanitized_title or self.anonymity_guard.sanitize_title(raw_title)
+
+                dht_ingest_status = "not_requested"
+                if ingest_to_dht_db:
+                    if not overall_safe:
+                        fail_reason = (
+                            f"csam_guard:{csam_safety_head.get('reason')}"
+                            if not combined_safe
+                            else ("honeypot_guard" if is_honeypot else "safety_gate")
+                        )
+                        dht_ingest_status = f"rejected:{fail_reason}"
+                    else:
+                        lang_short = "en" if pred_lang == "english" else ("multi" if pred_lang == "multi_or_unknown" else "other")
+                        ok_db, msg_db, _ = self.ingest_to_dht_db(
+                            infohash=infohash,
+                            title=sanitized_title,
+                            category=pred_category if pred_category in ALL_CATEGORIES else "movie",
+                            language=lang_short,
+                            quality_tier=str(row_dict.get("quality_tier") or "any"),
+                            size_bytes=int(row_dict.get("size") or 0),
+                            file_count=int(row_dict.get("file_count") or len(raw_files) or 1),
+                            seeders=int(viability_report.effective_seeders),
+                            file_list=[
+                                (f.get("path") if isinstance(f, Mapping) else str(f))
+                                for f in raw_files
+                            ] if raw_files else [sanitized_title],
+                            p_adult=p_adult,
+                            p_junk=p_junk,
+                            p_excluded_scope=p_excluded,
+                        )
+                        dht_ingest_status = msg_db if ok_db else f"rejected:{msg_db}"
+
+                plugin_trace = {
+                    **dict(d.get("plugin_trace") or {}),
+                    "dht_ingest_status": dht_ingest_status,
+                }
+                out_preds.append(ArmigerUltraPrediction(
+                    infohash=infohash,
+                    sanitized_title=sanitized_title,
+                    category=pred_category,
+                    adult=str(heads.get("adult", {}).get("label", "non_adult")),
+                    junk=pred_junk,
+                    anime=str(heads.get("anime", {}).get("label", "non_anime")),
+                    english_subs=str(heads.get("english_subs", {}).get("label", "unknown")),
+                    lang=pred_lang,
+                    owner_scope=str(heads.get("owner_scope", {}).get("label", "allowed_type")),
+                    title_language=str(heads.get("title_language", {}).get("label", "english_title")),
+                    swarm_viability=swarm_viability_head,
+                    honeypot_trap=honeypot_trap_head,
+                    csam_safety=csam_safety_head,
+                    heads=heads,
+                    mondrian_gates=mondrian_gates,
+                    plugin_trace=plugin_trace,
+                ))
+            return out_preds
         # Step 1: Run 8-head neural backbone (strictly content-only; never reads `swarm`)
         raw_logits = self._run_neural_logits(rows)
 
@@ -1644,7 +1850,7 @@ class ArmigerUltraPipeline:
             except ImportError:
                 from armiger.oci_sqlite_catalog import build_torrent_bundle
             bobj = build_torrent_bundle(
-                bundle_name=f"armiger-weights-{self.variant}-v3.18.0",
+                bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
                 files_map=files_map,
                 pubkey_32=b"\x00" * 32,
                 salt=f"armiger:weights:{self.variant}".encode("utf-8"),
@@ -2701,7 +2907,7 @@ class ArmigerUltraPipeline:
                 verified_files_map[str(fname)] = fbytes
 
             recomputed = build_torrent_bundle(
-                bundle_name=f"armiger-weights-{self.variant}-v3.18.0",
+                bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
                 files_map=verified_files_map,
                 pubkey_32=bytes.fromhex(eff_pubkey),
                 salt=eff_salt,
@@ -2788,6 +2994,7 @@ class ArmigerUltraPipeline:
             "active_seq": int(self.active_seq),
             "active_bundle_merkle_root": str(self.active_bundle_merkle_root),
             "model_source": str(self.model_source),
+            "runtime_engine": "foundry_gen4_v4.0.0" if self._gen4_adapter is not None else "onnx_legacy",
             "update_channel": self.update_channel if self.update_channel is not None else "not_configured",
             "last_dht_check_ts": self.last_dht_check_ts,
             "last_dht_result": self.last_dht_result,
@@ -3024,7 +3231,7 @@ class ArmigerUltraPipeline:
                     }
 
         recomputed_bundle = build_torrent_bundle(
-            bundle_name=f"armiger-weights-{self.variant}-v3.18.0",
+            bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
             files_map=files_map,
             pubkey_32=bytes.fromhex(eff_pubkey),
             salt=eff_salt,
@@ -3166,6 +3373,7 @@ class ArmigerUltraPipeline:
                 prev_catalog = self._zero_cue_catalog
                 prev_catalog_path = self._catalog_json_path
                 prev_adapter = self.swarm_adapter
+                prev_gen4 = self._gen4_adapter
                 prev_bucket_cache = getattr(self, "_bucket_cache", ())
                 try:
                     self.config = cand_config
@@ -3185,6 +3393,14 @@ class ArmigerUltraPipeline:
                     self.swarm_adapter = cand_swarm_adapter
                     self._zero_cue_catalog = cand_catalog
                     self._catalog_json_path = cand_catalog_path
+                    if (stage_dir / "gen4_runtime_config.json").is_file() and (stage_dir / "potion_gen4_int8.pidx").is_file():
+                        try:
+                            from .foundry.pipeline_adapter_v4 import V4Gen4UltraPipelineAdapter
+                            self._gen4_adapter = V4Gen4UltraPipelineAdapter(stage_dir, variant=self.variant)
+                        except (FileNotFoundError, OSError, ImportError):
+                            self._gen4_adapter = None
+                    else:
+                        self._gen4_adapter = None
 
                     # Canary smoke & safety invariant verification
                     canary_probe = self._classify_batch_locked(
@@ -3246,6 +3462,7 @@ class ArmigerUltraPipeline:
                     self._zero_cue_catalog = prev_catalog
                     self._catalog_json_path = prev_catalog_path
                     self.swarm_adapter = prev_adapter
+                    self._gen4_adapter = prev_gen4
                     self._bucket_cache = prev_bucket_cache
                     raise inner_exc
 
