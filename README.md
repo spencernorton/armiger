@@ -41,19 +41,19 @@ Armiger reads names, file paths, sizes and optional swarm counters. It predicts 
 
 It does not inspect media payloads. Metadata predictions can be wrong and do not prove that a download is safe. See [evaluation and limitations](docs/evaluation.md) for measured results and label coverage. Sharing is off by default.
 
-Armiger Ultra **v4.0.0 (Foundry Gen-4)** uses **`26.1 MB` (`26,129,076` bytes)** of active 4-stage INT8/Rust + ONNX weights across 15 files (`12x` smaller than `v3.18.0`'s ~310 MB bundle) — observed live across `1,802,994` review attempts (`847,242` completed) at **`106.2 MiB`** steady container RAM (`20.7%` of a `512 MiB` limit, `-70.1%` vs `v3.18.0`'s `355.4 MiB`) and **`5.93 ms`** live inference latency (`2.78x` faster than `v3.18.0`'s `16.51 ms`; `0` OOMs, `0` restarts). The multi-arch Docker image (`ghcr.io/spencernorton/armiger:4.0.0`, Linux x86-64 and ARM64) ships the compiled Rust core (`libarmiger_core_rs.so`) with Foundry Gen-4 active by default; standalone Python wheel installs retain `ArmigerStandaloneONNX` (`8.2 MB` INT8) and legacy ONNX fallback until the included Rust crate (`src/armiger/rust/armiger_core_rs`) is compiled. File sizes alone do not establish working RAM on every host; see [resources and measurement scope](docs/resources.md).
+Armiger Ultra **v5.0.0 (Foundry Gen-5)** uses **`30.2 MB` (`30,171,740` bytes)** of active Rust + Static-INT8 ONNX weights across 18 files (`21.1x` smaller than `v3.11` and `7.0x` smaller than `v3.18.0`, including the conditional `3.55 MB` Stage-2.5 hard-slice specialist) — verified inside a `512 MiB / 1-vCPU` container at **`118.95 MiB`** steady anon RAM (`7.01 ms` p95) in 4-stage mode and **`119.44 MiB`** (`+0.49 MiB`, `12.27 ms` p95, `0` OOMs) with full 6-stage Rust `mmap` MMGL enabled (`557x` less incremental RAM than Python's `+273.02 MiB` catalog). Train-calibrated Static QOperator INT8 delivers **`0.0000000000`** `B1`-vs-`B32` batch invariance and `0.0` `Cert-2` subtitle invariance, lifting sealed `cal_c` Cat-11 to **`94.51%`** (`unknown` `+8.11 pp`, Audio `P(x)` `+3.05 pp`, Anime F1 `+5.48 pp`, `xxx -> media` leaks `-62.5%` `8 -> 3`), sealed `R35-live` Cat-11 to **`95.24%`** (`Clean-10` `97.36%`, `0` adult-to-media leaks), and closing zero-false-merge MMGL (`15/15` adversarial homonyms vetoed, `1,283/1,283 = 100.0%` MediaInfo year consistency). The multi-arch Docker image (`ghcr.io/spencernorton/armiger:5.0.0`, Linux x86-64 and ARM64) ships the compiled zero-dependency Rust core (`libarmiger_core_rs.so`) with Foundry Gen-5 active by default; standalone Python wheel installs retain `ArmigerStandaloneONNX` (`8.2 MB` INT8) until the included Rust crate (`src/armiger/rust/armiger_core_rs`) is compiled. File sizes alone do not establish working RAM on every host; see [resources and measurement scope](docs/resources.md).
 
 ## Comparison charts
 
-### Armiger Ultra v4.0.0 (Foundry Gen-4: Rust + INT8 Potion-128M + 131K Sparse Lexical) vs `v3.18.0`
+### Armiger Ultra v5.0.0 (Foundry Gen-5: Rust mmap + Static-INT8 + Stage-2.5 Specialist) vs Previous Generations
 
-![Armiger Ultra v4.0.0 vs v3.18.0 Sealed Holdouts and Live Shadow Audit](docs/assets/chart1_v400_vs_v318_accuracy_and_shadow.png)
+![Armiger Ultra Multi-Generation Systems Evolution and Pareto Frontier](docs/assets/chart1_v500_systems_pareto.png)
 
-![Armiger Ultra v4.0.0 Multi-Generation Live Production Footprint and Speed](docs/assets/chart2_v400_live_production_progression.png)
+![Armiger Ultra Accuracy, Safety and MMGL Progression](docs/assets/chart2_v500_accuracy_safety_mmgl.png)
 
-![Armiger Ultra v4.0.0 2-Hour Zen 2 Soak Telemetry](docs/assets/chart3_v400_zen2_2h_soak_telemetry.png)
+![Armiger Ultra Generation-by-Generation Capability Matrix](docs/assets/chart3_v500_capability_matrix.png)
 
-![Armiger Ultra v4.0.0 Foundry Architecture and Safety Certifications](docs/assets/chart4_v400_architecture_and_safety_certs.png)
+![Armiger Ultra Foundry Gen-4 to Gen-5 Shipped Scorecard](docs/assets/chart4_v500_v40_v45_v50_scorecard.png)
 
 ### Archived historical comparison figures
 
@@ -83,7 +83,7 @@ or payload safety. [Source records and archived figures](docs/evaluation.md).
 - [Other integrations](https://github.com/spencernorton/Armiger-Connectors) — DH-Waypoint, Torznab and Arr.
 - [Help and bug reports](https://github.com/spencernorton/armiger/issues) · [Contributing](.github/CONTRIBUTING.md) · [Security reporting](.github/SECURITY.md)
 
-Library **4.0.0** uses model bundle **4.0.0** (Foundry Gen-4). The Docker image includes verified model files. Python installs download them from a fixed [Hugging Face](https://huggingface.co/NorviTech/armiger-ultra) revision and verify them before use. Apache-2.0: [license](LICENSE), [notices](NOTICE), [use policy](.github/LEGAL.md).
+Library **5.0.0** uses model bundle **4.0.0** (Foundry Gen-4). The Docker image includes verified model files. Python installs download them from a fixed [Hugging Face](https://huggingface.co/NorviTech/armiger-ultra) revision and verify them before use. Apache-2.0: [license](LICENSE), [notices](NOTICE), [use policy](.github/LEGAL.md).
 
 ---
 

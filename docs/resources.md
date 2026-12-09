@@ -1,5 +1,11 @@
 # Resources and measurement scope
 
+## Armiger Ultra v5.0.0 (Foundry Gen-5) Resource Envelope
+
+- **Active weights:** **`30.2 MB`** (`30,171,740` bytes across `18` active files, excluding optional `.midx` catalog — `21.1x` smaller than `v3.11` and `7.0x` smaller than `v3.18.0`).
+- **4-stage (`512 MiB / 1-vCPU` Docker soak):** **`118.95 MiB`** steady anon RAM (`145.03 MiB` peak, `-5.32 MiB` drift, `0` OOMs, `0 B` RSS growth across `4,096` unique 64-file rows), `2.17 ms/row` B16, `2.69 ms` p50, `7.01 ms` p95.
+- **Full 6-stage MMGL (`512 MiB / 1-vCPU` Docker soak, Rust `mmap` `MIDX0003`):** **`119.44 MiB`** steady anon RAM (**`+0.49 MiB`** over 4-stage vs `+273.02 MiB` Python — `557x` less incremental RAM; `175.07 MiB` peak, `-5.18 MiB` drift, `0` OOMs), `3.64 ms/row` B16, `2.86 ms` p50, `12.27 ms` p95.
+
 ## Model files and working memory
 
 Model bundle 4.0.0 (Foundry Gen-4) ships **`26.1 MB` (`26,129,076` bytes)** of active 4-stage INT8/Rust + ONNX weights across 15 files (`potion_gen4_int8.pidx` `17.0 MB`, `armiger_meta_refiner_gen4.onnx` `2.7 MB`, `armiger_core_tier1_gen4.int8.onnx` `1.7 MB`, `slex_core_rc2.npz` `1.6 MB`, `armiger_core_tier0_gen4.int8.onnx` `1.4 MB`, plus Audio `P(x)`, Safety v6, and Policy-2 v4 files) and retains the legacy standalone ONNX files below for backward compatibility. MB means decimal bytes;

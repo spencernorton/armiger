@@ -1,3 +1,12 @@
+## Armiger Ultra v5.0.0 (Foundry Gen-5) Verification Summary
+
+- **Sealed `unbiased_cal_c` (`N = 1,820`):** Cat-11 **`94.51%`** (`+1.38 pp` vs `v3.18.0`, `+0.39 pp` vs `v4.0.0`), Clean-10 **`95.86%`**, `unknown` **`64.56%`** (`+8.11 pp` vs `v4.0.0`), binary Audio `P(x)` **`89.35%`** (`+3.05 pp` vs `v4.0.0`, `p = 0.0125`), Anime F1 **`90.48%`** (`+5.48 pp` vs `v4.0.0`), Adult F1 **`97.01%`**, `xxx -> media` leaks **`3`** (`-62.5%` vs `v3.18.0`'s `8`).
+- **Sealed `R35-live` (`N = 1,197`):** Cat-11 **`95.24%`** (`+2.09 pp` vs `v3.18.0`), Clean-10 **`97.36%`**, Anime F1 **`87.88%`** (`+5.91 pp` vs `v4.0.0`), `xxx -> media` leaks **`0`**.
+- **Strictly post-freeze 3-provider LOTO:** `R36-live` (`v4.5.0` vs `v4.0.0`, `N = 398`): Audio `P(x)` **`+5.10 pp`** (`89.80% -> 94.90%`, `6W/1L`); `R37-live` (`v5.0.0` vs `v4.0.0`, `N = 395`): Cat-11 **`+1.78 pp`** (`17W/10L`), Clean-10 **`+1.97 pp`**, `xxx -> media` halved (`2 -> 1`).
+- **Content-derived MediaInfo ground truth (`N = 3,899`):** Cat-11 **`99.82%`**, Audio `P(x)` **`98.46%`**.
+- **6-Stage MMGL v4.5 (`0.00%` FP):** `15/15` adversarial short/yearless homonyms vetoed (`0` FPs), `8/10` true pairs merged, `1,283/1,509` (`85.02%`) MediaInfo Tier-A matched with `1,283/1,283` (`100.0%`) year consistency.
+- **Certifications & Invariance:** `512/512` `0.0` ORT `1.19.2` parity, `0.0000000000` `B1`-vs-`B32` Static-INT8 invariance, `0/1,000` offline + `0/200` HTTP `Cert-2` subtitle invariance (`0.0` max diff), `6/6` Policy-2 malware traps blocked (`2/2` benign spared).
+
 # Evaluation status and limitations
 
 ## Armiger Ultra v4.0.0 (Foundry Gen-4) qualification & live production telemetry

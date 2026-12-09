@@ -25,10 +25,12 @@ if str(_THIS_DIR) not in sys.path:
 
 try:
     from armiger.foundry.mmgl_v4 import parse_work_surface
+    from armiger.foundry.midx_mmap_v3 import RustMmapMidxV3
     from armiger.foundry.runtime_gen4 import ArmigerFoundryGen4Runtime
     from armiger.foundry.schema import CAT11
 except ImportError:
     from foundry_mmgl_v4 import parse_work_surface  # type: ignore
+    from foundry_midx_mmap_v3 import RustMmapMidxV3  # type: ignore
     from foundry_runtime_gen4 import ArmigerFoundryGen4Runtime  # type: ignore
     from foundry_schema import CAT11  # type: ignore
 
@@ -306,8 +308,19 @@ class Gen4PredictionResult:
                 "span_bio": dict(span_obj),
                 "junk_source": junk_source,
                 "incomplete_input": incomplete_insp,
-                "runtime_version": "4.0.0-foundry",
+                "runtime_version": str(pred.get("model_version") or "4.0.0-foundry"),
                 "capability_digests": dict(capability_digests),
+                **(
+                    {
+                        "parsed_release": pred["parsed_release"],
+                        "trust_flags": pred.get("trust_flags") or [],
+                        **({"conformal_set": pred["conformal_set"], "certainty_tier": pred.get("certainty_tier", "ambiguous_set")} if "conformal_set" in pred else {}),
+                        **({"grab_prior": pred["grab_prior"]} if "grab_prior" in pred else {}),
+                        **({"stage25_routed": True} if pred.get("stage25_routed") else {}),
+                    }
+                    if "parsed_release" in pred
+                    else {}
+                ),
             },
         }
 
@@ -368,8 +381,7 @@ class V4Gen4UltraPipelineAdapter:
                     m_obj = _SHARED_MIDX_CACHE.get(str(midx_p))
                     if m_obj is None:
                         try:
-                            from mmgl_catalog_midx_v3 import MidxCatalogV3  # type: ignore
-                            m_obj = MidxCatalogV3(str(midx_p))
+                            m_obj = RustMmapMidxV3(midx_p, self._rt.rust._lib)
                             _SHARED_MIDX_CACHE[str(midx_p)] = m_obj
                         except Exception:
                             m_obj = None
@@ -434,12 +446,15 @@ class V4Gen4UltraPipelineAdapter:
                 q_toks = set(re.findall(r"[a-z0-9\u3040-\u9fff\uac00-\ud7af]{2,}", q_t))
                 q_nums = {t for t in re.findall(r"\b\d{1,4}\b", q_t) if not (1900 <= int(t) <= 2099)}
                 q_vec = self._rt.rust.featurize_batch([{"name": q_t or nm, "files": []}])["potion_core"][0]
-                best_score = -1.0
-                second_score = -1.0
-                best_cand = None
+                # Keep EVERY distinct candidate identity (source, id) in the runner-up margin check so
+                # two same-title/same-year homonyms NEVER collapse into a false confident match!
+                seen_ids: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
                 cand_rows = [{"name": str(c.get("title") or c.get("name") or ""), "files": []} for c in cands]
                 c_vecs = self._rt.rust.featurize_batch(cand_rows)["potion_core"]
                 for idx_c, c in enumerate(cands):
+                    c_ct = str(c.get("content_type") or "").lower().strip()
+                    if c_ct and c_ct not in ("unknown", cat):
+                        continue
                     c_yr = int(c.get("year") or 0)
                     c_t = str(c.get("title") or c.get("name") or "").lower().strip()
                     # Hard year reboot/remake veto (movie >1y, TV >2y)
@@ -450,23 +465,25 @@ class V4Gen4UltraPipelineAdapter:
                     if q_nums != c_nums:
                         continue
                     c_toks = set(re.findall(r"[a-z0-9\u3040-\u9fff\uac00-\ud7af]{2,}", c_t))
-                    # Single-word / very short title requires confirming matching year!
-                    if (len(q_toks) <= 1 or len(c_toks) <= 1) and not (q_yr and c_yr and abs(q_yr - c_yr) <= 1):
+                    # MMGL: Short title (<= 2 tokens, e.g. "Dark Water", "Bad Boys") requires confirming matching year!
+                    if (len(q_toks) <= 2 or len(c_toks) <= 2) and not (q_yr and c_yr and abs(q_yr - c_yr) <= 1):
                         continue
                     tok_jacc = len(q_toks & c_toks) / max(1, len(q_toks | c_toks)) if (q_toks or c_toks) else 0.0
                     exact_t = bool(q_t and c_t == q_t)
                     if not exact_t and tok_jacc < 0.60:
                         continue
                     cos = float(np.dot(q_vec, c_vecs[idx_c]))
-                    yr_bonus = 0.12 if (q_yr and c_yr and abs(q_yr - c_yr) <= 1) else 0.0
+                    yr_bonus = 0.14 if (q_yr and c_yr and q_yr == c_yr) else (0.06 if (q_yr and c_yr and abs(q_yr - c_yr) == 1) else 0.0)
                     exact_bonus = 0.15 if exact_t else 0.0
                     sc = 0.65 * cos + 0.35 * tok_jacc + yr_bonus + exact_bonus
-                    if sc > best_score:
-                        second_score = best_score
-                        best_score = sc
-                        best_cand = c
-                    elif sc > second_score:
-                        second_score = sc
+                    cid_key = (str(c.get("source") or "tmdb"), str(c.get("id") or c.get("external_id") or f"idx_{idx_c}"))
+                    prev = seen_ids.get(cid_key)
+                    if prev is None or sc > prev[0]:
+                        seen_ids[cid_key] = (sc, c)
+                ranked = sorted(seen_ids.values(), key=lambda x: x[0], reverse=True)
+                best_score = ranked[0][0] if ranked else -1.0
+                best_cand = ranked[0][1] if ranked else None
+                second_score = ranked[1][0] if len(ranked) > 1 else -1.0
                 margin_ok = (second_score < 0.0) or ((best_score - second_score) >= 0.05)
                 if best_cand is not None and best_score >= 0.84 and margin_ok:
                     src = str(best_cand.get("source") or "tmdb")

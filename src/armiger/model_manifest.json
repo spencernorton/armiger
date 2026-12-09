@@ -1,7 +1,7 @@
 {
   "repository": "NorviTech/armiger-ultra",
-  "revision": "a0531ea49518683193ce592c06dc4507605179d9",
-  "model_version": "4.0.0",
+  "revision": "a77e9499e88928868a671611e5bb818b77c510cb",
+  "model_version": "5.0.0",
   "files": {
     "armiger.int8.onnx": {
       "sha256": "6eb60a01939cb6c655af31f64e14598bfe94acd5041dac0e3f04c699f9e49efb",
@@ -36,40 +36,40 @@
       "size": 78603
     },
     "armiger_audio_meta_gen4.onnx": {
-      "sha256": "0abf6656c4e1698535d8fe4ab74dcd0c02cdc3eb99afce6d33adde1f8f03f5f4",
-      "size": 538686
+      "sha256": "e9a136737ffe7c49b212c3d89cbee4d76f26d3ee4f8290ddb45460a30cb74f42",
+      "size": 470365
     },
     "armiger_audio_p_gen4.int8.onnx": {
-      "sha256": "2d177be099ad1338663e6a85013a655e316753df813055adad28d50dc8adebef",
-      "size": 514662
+      "sha256": "8e3b4463df12bfb3a846d077f3dc765730dbd4132f2238d5d6fe435aadef3097",
+      "size": 520041
     },
     "armiger_core_tier0_gen4.int8.onnx": {
-      "sha256": "b1d160b4aefc50709657c40995b5c14327abbfb7eae6e344846f28f178cba0f3",
-      "size": 1389384
+      "sha256": "33baa831387d9e9f0cb77756fcc24d9149c3c9daf765b6d3c7bfe322d19ae15a",
+      "size": 1419316
     },
     "armiger_core_tier1_gen4.int8.onnx": {
-      "sha256": "e96a927489e9af03c7bd3df48acbba8f5d24d7a1b849cf2c67893918987fbf6c",
-      "size": 1726391
+      "sha256": "6a0b1d558091942538a7d506db642d629dacb1b8063130503b3a04e1ba57ee81",
+      "size": 1747783
     },
     "armiger_meta_refiner_gen4.onnx": {
-      "sha256": "4476c64a59322a37f64ce7522eaffbe958406983ab6f2c44fbe511d4cf89984c",
-      "size": 2739934
+      "sha256": "79a56a26df60a616182312102f579fc0571f1994afd678b814f63d3b06741bcb",
+      "size": 2726474
     },
     "audio_px_centroids_rc2.npz": {
-      "sha256": "e54869baafaec326b09bf2f1eec7d8605c10fd26b3d264b676001d204f7d06ec",
-      "size": 2178
+      "sha256": "c5c4390258be94c826e3f2c6825d7f80f27522b3672cc694bcd3940d04299408",
+      "size": 2171
     },
     "gen4_runtime_config.json": {
-      "sha256": "1ad3e6a2aeb92211bbc171c1077b1db8e6dc6e88a5d8bda5eefadcb14609f8aa",
-      "size": 1788
+      "sha256": "ea3eae586bb0342bbd173cc6c54305fa96fd7c8d5aef92a7cea4608fa9bb1de5",
+      "size": 2965
     },
     "policy2_rider_v3.onnx": {
       "sha256": "70788ac4bba99b806e59534e24c2ec6cd75c9e51c35dca9d22398b56fb826e3c",
       "size": 359204
     },
     "potion_centroids_gen4.npz": {
-      "sha256": "2b31aaf7078a15c34b1b682b61ab1d320cbb257b636a67d0f7c792bca11760c5",
-      "size": 10703
+      "sha256": "7bc57df21b4a6478dd405e56c333a68904d5ae0b8016bcaa5eb8a09531756105",
+      "size": 21387
     },
     "potion_gen4_int8.pidx": {
       "sha256": "4b9cd18bc25c96cd71a768120c896269c68bb2754e27726b0cb855fc17206946",
@@ -87,13 +87,25 @@
       "sha256": "a480c3b5fb7bb5db724fa1ce3b3c736163d7683a5bb273fe2adfcbbce95930cd",
       "size": 107168
     },
-    "slex_audio_px_rc2.npz": {
-      "sha256": "c46900fb91f802b195b4ae9655f674414f261d2a9f7aaf304325222886e2ddc8",
-      "size": 77630
-    },
     "slex_core_rc2.npz": {
-      "sha256": "0e3488035a2cc5cce0275640994528f6db0cd48b2d9233b1cfde567f44a4787a",
+      "sha256": "516877b1bc32582ead6d88555a4f8096f23ba3d0f46b73547dbf84f439ed13ca",
       "size": 1587025
+    },
+    "anidb_hash_v45.bin": {
+      "sha256": "4cc53fc8b40ad04dbe56c56012cb8b9a75f5b7970a408fbfa62d6a72f257997a",
+      "size": 284232
+    },
+    "armiger_stage25_specialist_gen5.int8.onnx": {
+      "sha256": "7866773db72a96254cfd063bc0828a02e0aae11e621c8f76d0bfc0d53bb273fe",
+      "size": 3553075
+    },
+    "grab_outcome_priors_v5.json": {
+      "sha256": "cf968dcd57ea6977295286e47bdebbea21e7dafa3a148ddcedc56c4895125362",
+      "size": 14784
+    },
+    "slex_audio_px_v45.npz": {
+      "sha256": "520dbf4c7400cb0852c40e821c601cb961c1d38f50d167f172ba69367398712c",
+      "size": 281427
     }
   }
 }

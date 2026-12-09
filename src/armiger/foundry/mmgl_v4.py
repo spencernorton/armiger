@@ -236,12 +236,13 @@ def score_residual_pair_v4(
     min_tok_n = min(len(a.content_tokens), len(b.content_tokens))
     if not exact_title and content_inter == 0 and cjk_jacc == 0.0:
         return False, 0.0, "veto_zero_content_overlap"
-    if min_tok_n <= 1 and not exact_title:
+    if min_tok_n <= 2 and not exact_title:
         return False, 0.0, "veto_short_nonexact_title"
-    if exact_title and min_tok_n <= 1:
-        # Unverified Tier-B single-word titles ALWAYS require confirming matching year (homonym guard!)
+    if exact_title and min_tok_n <= 2:
+        # MMGL: Unverified Tier-B short titles (<= 2 content tokens, e.g. "Dark Water", "Bad Boys")
+        # ALWAYS require confirming matching year (closes 10/10 Tier-B false-merge homonyms!)
         if a.year is None or b.year is None or abs(a.year - b.year) > 1:
-            return False, 0.0, "veto_single_word_no_year"
+            return False, 0.0, "veto_short_title_no_year"
     if not exact_title:
         # Unverified Tier-B non-exact titles must never drop/add a content word (prevents spinoff merges!)
         if a.content_tokens != b.content_tokens and cjk_jacc < 0.90:

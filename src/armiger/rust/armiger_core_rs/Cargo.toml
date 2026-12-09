@@ -1,6 +1,6 @@
 [package]
 name = "armiger_core_rs"
-version = "4.0.0"
+version = "5.0.0"
 edition = "2021"
 description = "Zero-dependency single-pass UTF-8 featurizer, pruned INT8 Potion-128M Unigram lookup, and Cert-2 P(x) engine for Armiger Foundry Gen-4"
 
