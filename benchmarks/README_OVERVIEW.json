@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_manifest": "benchmarks/CHARTS_MANIFEST.json",
-  "source_manifest_sha256": "a4615ff82efa05064f9f4e981f6cb92f4fd0d801cc85668c2fccb95b5078b6c2",
+  "source_manifest_sha256": "e932cfc9ca5e208ed8049545dfb49373b585cbc4a744e8b552c1adbb9ab0897c",
   "renderer": "benchmarks/generate_readme_overview.py",
   "renderer_sha256": "c9b1048a9748b65bfc5a52739439af77c5a5b24061b2281e5304301190254db1",
   "image": "docs/assets/armiger_overview.png",

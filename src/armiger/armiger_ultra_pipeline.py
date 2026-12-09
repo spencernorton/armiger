@@ -757,7 +757,7 @@ class ArmigerUltraPipeline:
         # 1. Load ONNX Runtime session (fp32 ultra or int8 cpu)
         self.onnx_session = onnx_Session
         self.onnx_path: Optional[Path] = None
-        # 1a. Activate Armiger Foundry Gen-4 (v4.0.0) when variant is foundry/gen4 or ARMIGER_ENGINE=foundry (default in Docker)
+        # 1a. Activate Armiger Foundry Gen-5 (v5.0.0) when variant is foundry/gen4 or ARMIGER_ENGINE=foundry (default in Docker)
         self._gen4_adapter: Any = None
         _disable_gen4 = os.environ.get("ARMIGER_DISABLE_GEN4", "").strip().lower() in ("1", "true", "yes")
         _engine_env = os.environ.get("ARMIGER_ENGINE", "").strip().lower()
@@ -1850,7 +1850,7 @@ class ArmigerUltraPipeline:
             except ImportError:
                 from armiger.oci_sqlite_catalog import build_torrent_bundle
             bobj = build_torrent_bundle(
-                bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
+                bundle_name=f"armiger-weights-{self.variant}-v5.0.0",
                 files_map=files_map,
                 pubkey_32=b"\x00" * 32,
                 salt=f"armiger:weights:{self.variant}".encode("utf-8"),
@@ -2907,7 +2907,7 @@ class ArmigerUltraPipeline:
                 verified_files_map[str(fname)] = fbytes
 
             recomputed = build_torrent_bundle(
-                bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
+                bundle_name=f"armiger-weights-{self.variant}-v5.0.0",
                 files_map=verified_files_map,
                 pubkey_32=bytes.fromhex(eff_pubkey),
                 salt=eff_salt,
@@ -2994,7 +2994,7 @@ class ArmigerUltraPipeline:
             "active_seq": int(self.active_seq),
             "active_bundle_merkle_root": str(self.active_bundle_merkle_root),
             "model_source": str(self.model_source),
-            "runtime_engine": "foundry_gen4_v4.0.0" if self._gen4_adapter is not None else "onnx_legacy",
+            "runtime_engine": "foundry_gen5_v5.0.0" if self._gen4_adapter is not None else "onnx_legacy",
             "update_channel": self.update_channel if self.update_channel is not None else "not_configured",
             "last_dht_check_ts": self.last_dht_check_ts,
             "last_dht_result": self.last_dht_result,
@@ -3231,7 +3231,7 @@ class ArmigerUltraPipeline:
                     }
 
         recomputed_bundle = build_torrent_bundle(
-            bundle_name=f"armiger-weights-{self.variant}-v4.0.0",
+            bundle_name=f"armiger-weights-{self.variant}-v5.0.0",
             files_map=files_map,
             pubkey_32=bytes.fromhex(eff_pubkey),
             salt=eff_salt,

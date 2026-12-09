@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.0.0] - 2026-12-09
+
+- **Armiger Ultra `v5.0.0` (Foundry Gen-5):** Ship zero-dependency Rust `mmap` + RFC 1951 DEFLATE `MIDX0003` reader (`midx_v3.rs`, `midx_mmap_v3.py`), Stage-2.5 Hard-Slice Conditional Specialist (`3.55 MB` Static-INT8 DeepSets + 3-layer Transformer, `+0.014 ms/row` amortized), Rust Plane-0 + 40-D file-tree geometry, Cert-2-exact Audio `P(x)` v4.5 (`262K` Char-WB + 3-seed AudioPxNet + 84-D Audio-Meta), Multi-Head Anime Gate (`284 KB` AniDB-35K hash table), train-calibrated Static QOperator INT8 (`0.0000000000` `B1`-vs-`B32` batch invariance), additive `parsed_release` / `trust_flags` / `conformal_set` / `certainty_tier`, and decoupled `14.8 KB` `grab_outcome_priors_v5.json` (`30.2 MB` active weights across 18 files).
+- **Zero-False-Merge 6-Stage MMGL v4.5 inside `512 MiB`:** `15/15` adversarial homonyms vetoed (`0.00%` FP), `1,283/1,283` (`100.0%`) MediaInfo Tier-A year consistency, and **`+0.49 MiB`** incremental RAM (`119.44 MiB` total 6-stage steady anon vs `+273.02 MiB` Python catalog — `557x` less incremental RAM, `0` OOMs).
+- **Verified Zero-Regression Accuracy & Safety:** Sealed `cal_c` (`N=1,820`) Cat-11 `94.51%`, Clean-10 `95.86%`, `unknown` `64.56%` (`+8.11 pp` vs `v4.0.0`), Audio `P(x)` `89.35%` (`+3.05 pp`, `p=0.0125`), Anime F1 `90.48%` (`+5.48 pp`), `xxx -> media` leaks `3` (`-62.5%` vs `v3.18.0`); sealed `R35-live` (`N=1,197`) Cat-11 `95.24%` (`0` adult leaks); MediaInfo ground truth (`N=3,899`) `99.82%` Cat-11 / `98.46%` Audio `P(x)`; strictly post-freeze `R36-live` Audio `P(x)` `+5.10 pp` and `R37-live` Cat-11 `+1.78 pp` / Clean-10 `+1.97 pp`.
+- Add four `v5.0.0` multi-generation evolution, accuracy/MMGL, capability matrix, and shipped scorecard visuals (`docs/assets/chart1_v500_*.png`..`chart4_v500_*.png`) and retain full backward compatibility for `ArmigerStandaloneONNX` (`armiger.int8.onnx`).
+
 ## 4.0.0
 
 - Introduce **Armiger Foundry Gen-4 (`v4.0.0`)** (`armiger-ultra-4.0.0-foundry-rust-potion-slex131k-int8` on `NorviTech/armiger-ultra` at `a0531ea49518683193ce592c06dc4507605179d9` and `NorviTech/armiger` at `5be5d8b84f81349174d9bc04549f233f4aa69fc1`), replacing the ~310 MB FP32 ensemble with a **`26.1 MB` (`26,129,076` B)** 15-file 4-stage INT8/Rust + ONNX runtime (`12x` smaller on disk, `0` `.pkl`, `0` PyTorch runtime calls in the Foundry Gen-4 engine).
