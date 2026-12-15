@@ -356,6 +356,29 @@ def test_batch_callable_and_live_zero_cue_catalog_lookup(pipeline: ArmigerUltraP
     assert len(pipeline.zero_cue_catalog.catalog.get("title_year_map", {})) > 400_000
 
 
+def test_blank_titles_and_empty_paths_do_not_fail_the_batch(pipeline: ArmigerUltraPipeline) -> None:
+    """Malformed DHT metadata must not fail a batch: a blank or whitespace-only name, or an empty,
+    slash-only or null file path. Before 5.0.2 a blank name raised AttributeError for the whole
+    batch, so the stock Bitmagnet poller retried the same untagged batch without end; before 5.0.1
+    an empty path aborted the process inside the Rust featurizer."""
+    episodes = [
+        {"path": "Show/Show.S01E01.1080p.mkv", "size": 367_001_600},
+        {"path": "Show/Show.S01E02.1080p.mkv", "size": 367_001_600},
+    ]
+    batch = [
+        {"name": "Big.Buck.Bunny.2008.1080p.BluRay.x264", "size": 12_000_000_000,
+         "files": [{"path": "Big.Buck.Bunny.2008.mkv", "size": 12_000_000_000}]},
+        {"name": "", "size": 734_003_200, "files": episodes},
+        {"name": " \t", "size": 734_003_200, "files": episodes},
+        {"name": "Show S01 1080p", "size": 734_003_200, "files": [{"path": "", "size": 0}, *episodes]},
+        {"name": "Show S01 1080p", "size": 734_003_200, "files": [{"path": "/", "size": 0}, *episodes]},
+        {"name": "Show S01 1080p", "size": 734_003_200, "files": [{"path": None, "size": 5}, *episodes]},
+    ]
+    preds = pipeline.classify_batch(batch)
+    assert len(preds) == len(batch)
+    assert preds[0].category == "movie"
+
+
 def test_mondrian_conformal_safety_gates_adult_isolation_and_scope(pipeline: ArmigerUltraPipeline) -> None:
     """Verify Mondrian conformal gates isolate adult content and reject unisolated adult leakage."""
     ok_clean, reason_clean, viol_clean = pipeline.safety_gate.evaluate(

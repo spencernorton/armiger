@@ -1201,7 +1201,7 @@ class ArmigerUltraPipeline:
                 }
 
                 # Passkey/PII redaction via CSAMGuard sanitized_title (NEVER leak raw passkeys!)
-                sanitized_title = csam_result.sanitized_title or self.anonymity_guard.sanitize_title(raw_title)
+                sanitized_title = csam_result.sanitized_title or sanitize_title(raw_title)
 
                 dht_ingest_status = "not_requested"
                 if ingest_to_dht_db:

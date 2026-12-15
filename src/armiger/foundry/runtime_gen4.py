@@ -560,7 +560,7 @@ class ArmigerFoundryGen4Runtime:
                 nm = str(r.get("name") or "")
                 fls = r.get("files") or []
                 f_top = " ".join(
-                    (f.get("path", f.get("p", "")) if isinstance(f, dict) else str(f)).replace("\\", "/").split("/")[-1][:28]
+                    (str(f.get("path", f.get("p", "")) or "") if isinstance(f, dict) else str(f)).replace("\\", "/").split("/")[-1][:28]
                     for f in fls[:4]
                 )
                 hard_texts.append((nm + " | " + f_top) if f_top else nm)
@@ -619,7 +619,7 @@ class ArmigerFoundryGen4Runtime:
                     nm_s = str(r_s.get("name") or "")
                     fls_s = r_s.get("files") or []
                     f_top_s = " ".join(
-                        (f.get("path", f.get("p", "")) if isinstance(f, dict) else str(f)).replace("\\", "/").split("/")[-1][:28]
+                        (str(f.get("path", f.get("p", "")) or "") if isinstance(f, dict) else str(f)).replace("\\", "/").split("/")[-1][:28]
                         for f in fls_s[:4]
                     )
                     s25_texts.append((nm_s + " | " + f_top_s) if f_top_s else nm_s)

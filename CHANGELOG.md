@@ -1,8 +1,14 @@
 # Changelog
 
+## 5.0.2 — 2026-12-15
+
+- Fix classification of a torrent whose name is empty or only whitespace. Building its sanitised title called a method that does not exist (`AnonymityGuard.sanitize_title`), so the whole batch raised `AttributeError`. The Bitmagnet and Rats Search connectors log the error and retry, so a poller that met such a torrent stopped classifying anything while that torrent was among its recent untagged torrents. Present since 4.0.0 in the default Foundry engine.
+- A file whose path is `null` no longer fails Stage-2 classification when the Python API is called directly. The connectors already send an empty string.
+- The real-container acceptance classifies a blank-named torrent and a torrent with an empty file path through each connector, and the pipeline tests cover blank names and empty, slash-only and null paths. Model bundle 5.0.0 is unchanged.
+
 ## 5.0.1 — 2026-12-14
 
-- Fix a crash in the Rust featurizer when a torrent lists a member path that ends in `/`. The empty basename made the sibling-prefix feature index past the end of the string, which aborted the process (`index out of bounds: the len is 0 but the index is 0`), so a Bitmagnet poller that met such a torrent restarted and crashed again on the same batch (#77). Every other input produces the same feature values as 5.0.0, and Rust unit tests now cover the empty and the unchanged cases. Model bundle 5.0.0 is unchanged.
+- Fix a crash in the Rust featurizer when a torrent lists a file whose path is empty, or made only of slashes. Its empty file name made the sibling-prefix feature index past the end of the string, which aborted the process (`index out of bounds: the len is 0 but the index is 0`). A Bitmagnet poller that met such a torrent crashed before tagging the batch, so it picked the same torrent up again after every restart (#77). Every other input produces the same feature values as 5.0.0, and Rust unit tests now cover the empty and the unchanged cases. Model bundle 5.0.0 is unchanged.
 
 ## [5.0.0] - 2026-12-09
 

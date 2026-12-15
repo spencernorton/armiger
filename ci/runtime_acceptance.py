@@ -22,6 +22,14 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 ITEM = {"name": "Tears.of.Steel.2012.1080p.mkv", "size": 2400000000,
         "infoHash": "f" * 40, "files": [{"path": "Tears.of.Steel.2012.mkv", "size": 2400000000}]}
+# Malformed DHT metadata: a blank name and an empty file path. Each must classify instead of failing
+# the batch (5.0.1 and 5.0.2 regressions).
+MALFORMED = [
+    {"name": "", "size": 734003200, "infoHash": "e" * 40,
+     "files": [{"path": "Show/Show.S01E01.mkv", "size": 367001600}, {"path": "Show/Show.S01E02.mkv", "size": 367001600}]},
+    {"name": "Show S01 1080p", "size": 734003200, "infoHash": "d" * 40,
+     "files": [{"path": "", "size": 0}, {"path": "Show/Show.S01E01.mkv", "size": 367001600}]},
+]
 OFFLINE = {"ARMIGER_AUTO_DOWNLOAD": "false", "ARMIGER_DHT_AUTO_UPDATE": "false",
            "ARMIGER_DHT_SHARE_OPT_IN": "false", "OMP_NUM_THREADS": "2"}
 
@@ -181,10 +189,14 @@ def classify(stack, connector=None):
         assert result["total"] == 1, result
         action = result["actions"][0]
         assert action.get("armigerCategory", action.get("category")) == "movie", result
+        malformed = request(url + f"/v1/{connector}/classify", {"items": MALFORMED})
+        assert malformed["total"] == len(MALFORMED), malformed
+        healthy()
     else:
         result = request(url + "/v1/classify", ITEM)
         assert result["category"] == "movie", result
-    return url, {"health": health, "classification": result}
+    return url, {"health": health, "classification": result,
+                 **({"malformed_classification": malformed} if connector else {})}
 
 
 def rats_sql(stack, sql):
