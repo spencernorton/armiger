@@ -2154,6 +2154,27 @@ fn extract_ep_key(base_low: &str) -> Option<u32> {
 
 /// Exact single-pass 40-D File-Tree Structural Geometry + Size-Ranked text + 6-D Anime Struct + Trust bitmask!
 #[allow(clippy::too_many_arguments)]
+/// Mean shared-prefix ratio of neighbouring member basenames, compared over at most
+/// their first 32 bytes after sorting. A pair that includes an empty basename (a
+/// path that ends in `/`) shares no prefix. Sorts `basenames` in place.
+fn sibling_prefix_regularity(basenames: &mut [String]) -> f32 {
+    if basenames.len() < 2 {
+        return 0.0;
+    }
+    basenames.sort_unstable();
+    let mut lcp_sum = 0.0f32;
+    let pairs = basenames.len() - 1;
+    for w in basenames.windows(2) {
+        let a = w[0].as_bytes();
+        let b = w[1].as_bytes();
+        let ml = a.len().min(b.len()).min(32);
+        let mut k = 0usize;
+        while k < ml && a[k] == b[k] { k += 1; }
+        lcp_sum += (k as f32) / (ml.max(1) as f32);
+    }
+    lcp_sum / (pairs as f32)
+}
+
 fn extract_filetree_anime_trust(
     name: &str,
     total_size: u64,
@@ -2429,18 +2450,7 @@ fn extract_filetree_anime_trust(
         ft_out[36] = (n_sub as f32).ln_1p();
         ft_out[37] = (n_url as f32).ln_1p();
         if basenames.len() >= 2 {
-            basenames.sort_unstable();
-            let mut lcp_sum = 0.0f32;
-            let pairs = basenames.len() - 1;
-            for w in basenames.windows(2) {
-                let a = w[0].as_bytes();
-                let b = w[1].as_bytes();
-                let ml = a.len().min(b.len()).min(32).max(1);
-                let mut k = 0usize;
-                while k < ml && a[k] == b[k] { k += 1; }
-                lcp_sum += (k as f32) / (ml as f32);
-            }
-            ft_out[38] = lcp_sum / (pairs as f32);
+            ft_out[38] = sibling_prefix_regularity(&mut basenames);
         }
         let img_tot: u64 = img_sizes.iter().sum();
         ft_out[39] = if img_sizes.len() >= 10 && (img_tot as f64) / tot_sz >= 0.70 { 1.0 } else { 0.0 };
@@ -2753,7 +2763,7 @@ fn map_confusable_char_to_ascii(ch: char) -> Option<u8> {
         'б'|'Б'|'г'|'Г'|'д'|'Д'|'ж'|'Ж'|'й'|'Й'|'л'|'Л'|'ф'|'Ф'|'ц'|'Ц'|'ч'|'Ч'|'ш'|'Ш'|'щ'|'Щ'|'ъ'|'Ъ'|'ы'|'Ы'|'ь'|'Ь'|'э'|'Э'|'ю'|'Ю'|'я'|'Я' => Some(b' '),
         _ => {
             let f = fold_latin_diacritic(ch);
-            if f != ' ' { Some(f as u8) } else { None }
+            if f != '\0' { Some(f as u8) } else { None }
         }
     }
 }
@@ -3357,4 +3367,45 @@ pub unsafe extern "C" fn armiger_encode_filetree_sets(
         }
     }
     0
+}
+
+#[cfg(test)]
+mod sibling_prefix_tests {
+    use super::sibling_prefix_regularity;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn empty_basename_does_not_panic() {
+        // A torrent member path ending in '/' yields an empty basename.
+        let mut v = names(&["", "episode 01.mkv"]);
+        assert_eq!(sibling_prefix_regularity(&mut v), 0.0);
+        let mut v = names(&["", ""]);
+        assert_eq!(sibling_prefix_regularity(&mut v), 0.0);
+    }
+
+    #[test]
+    fn non_empty_values_are_unchanged() {
+        // Same arithmetic as before the fix for every input that did not panic.
+        let mut v = names(&["show s01e02.mkv", "show s01e01.mkv", "other.nfo"]);
+        let pairs = [("other.nfo", "show s01e01.mkv"), ("show s01e01.mkv", "show s01e02.mkv")];
+        let mut want = 0.0f32;
+        for (a, b) in pairs {
+            let (a, b) = (a.as_bytes(), b.as_bytes());
+            let ml = a.len().min(b.len()).min(32).max(1);
+            let mut k = 0usize;
+            while k < ml && a[k] == b[k] { k += 1; }
+            want += (k as f32) / (ml as f32);
+        }
+        want /= 2.0;
+        assert_eq!(sibling_prefix_regularity(&mut v), want);
+    }
+
+    #[test]
+    fn fewer_than_two_names_is_zero() {
+        assert_eq!(sibling_prefix_regularity(&mut names(&[])), 0.0);
+        assert_eq!(sibling_prefix_regularity(&mut names(&["a.mkv"])), 0.0);
+    }
 }

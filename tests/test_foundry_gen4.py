@@ -11,7 +11,7 @@ from armiger.foundry import CAT11, FOUNDRY_VERSION, RustMmapMidxV3, V4Gen4UltraP
 
 
 def test_foundry_v500_version_and_manifest():
-    assert armiger.__version__ == "5.0.0"
+    assert armiger.__version__ == "5.0.1"
     assert FOUNDRY_VERSION == "5.0.0"
     assert len(CAT11) == 11
     assert artifacts.MANIFEST["model_version"] == "5.0.0"
