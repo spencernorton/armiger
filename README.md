@@ -93,8 +93,11 @@ Library **5.0.1** uses model bundle **5.0.0** (Foundry Gen-5). The Docker image 
 
 <p align="center">
   <a href="https://github.com/spencernorton/helios">Helios</a> ·
+  <a href="https://github.com/spencernorton/apsis-messenger">Apsis Messenger</a> ·
   <a href="https://github.com/spencernorton/DH-Waypoint">DH-Waypoint</a> ·
   <a href="https://github.com/spencernorton/armiger">Armiger</a> ·
+  <a href="https://github.com/spencernorton/arrmes">Arrmes</a> ·
+  <a href="https://github.com/spencernorton/endexis">Endexis</a> ·
   <a href="https://github.com/spencernorton/xnote">XNote</a> ·
   <a href="https://github.com/spencernorton/xnote-placement">XNote Placement</a> ·
   <a href="https://github.com/spencernorton/snipsnap">SnipSnap</a> ·
@@ -102,5 +105,7 @@ Library **5.0.1** uses model bundle **5.0.0** (Foundry Gen-5). The Docker image 
   <a href="https://github.com/spencernorton/norvi-os">NorviOS</a> ·
   <a href="https://github.com/spencernorton/indigo">Indigo</a> ·
   <a href="https://github.com/spencernorton/roadtrack">Road Track</a> ·
+  <a href="https://github.com/spencernorton/nighthawk-omada-shim">Nighthawk Omada Shim</a> ·
+  <a href="https://github.com/spencernorton/netgear-rs700s-firmware">Netgear RS700S Firmware</a> ·
   <a href="https://norvitech.com">norvitech.com</a>
 </p>
