@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.0.1 — 2026-12-14
+
+- Fix a crash in the Rust featurizer when a torrent lists a member path that ends in `/`. The empty basename made the sibling-prefix feature index past the end of the string, which aborted the process (`index out of bounds: the len is 0 but the index is 0`), so a Bitmagnet poller that met such a torrent restarted and crashed again on the same batch (#77). Every other input produces the same feature values as 5.0.0, and Rust unit tests now cover the empty and the unchanged cases. Model bundle 5.0.0 is unchanged.
+
 ## [5.0.0] - 2026-12-09
 
 - **Armiger Ultra `v5.0.0` (Foundry Gen-5):** Ship zero-dependency Rust `mmap` + RFC 1951 DEFLATE `MIDX0003` reader (`midx_v3.rs`, `midx_mmap_v3.py`), Stage-2.5 Hard-Slice Conditional Specialist (`3.55 MB` Static-INT8 DeepSets + 3-layer Transformer, `+0.014 ms/row` amortized), Rust Plane-0 + 40-D file-tree geometry, Cert-2-exact Audio `P(x)` v4.5 (`262K` Char-WB + 3-seed AudioPxNet + 84-D Audio-Meta), Multi-Head Anime Gate (`284 KB` AniDB-35K hash table), train-calibrated Static QOperator INT8 (`0.0000000000` `B1`-vs-`B32` batch invariance), additive `parsed_release` / `trust_flags` / `conformal_set` / `certainty_tier`, and decoupled `14.8 KB` `grab_outcome_priors_v5.json` (`30.2 MB` active weights across 18 files).
