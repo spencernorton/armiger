@@ -2156,7 +2156,8 @@ fn extract_ep_key(base_low: &str) -> Option<u32> {
 #[allow(clippy::too_many_arguments)]
 /// Mean shared-prefix ratio of neighbouring member basenames, compared over at most
 /// their first 32 bytes after sorting. A pair that includes an empty basename (a
-/// path that ends in `/`) shares no prefix. Sorts `basenames` in place.
+/// file whose path is empty or only separators) shares no prefix. Sorts `basenames`
+/// in place.
 fn sibling_prefix_regularity(basenames: &mut [String]) -> f32 {
     if basenames.len() < 2 {
         return 0.0;
@@ -3379,7 +3380,7 @@ mod sibling_prefix_tests {
 
     #[test]
     fn empty_basename_does_not_panic() {
-        // A torrent member path ending in '/' yields an empty basename.
+        // A file whose path is empty, or only separators, yields an empty basename.
         let mut v = names(&["", "episode 01.mkv"]);
         assert_eq!(sibling_prefix_regularity(&mut v), 0.0);
         let mut v = names(&["", ""]);
