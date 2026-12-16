@@ -94,6 +94,7 @@ Library **5.0.2** uses model bundle **5.0.0** (Foundry Gen-5). The Docker image 
 <p align="center">
   <a href="https://github.com/spencernorton/helios">Helios</a> ·
   <a href="https://github.com/spencernorton/apsis-messenger">Apsis Messenger</a> ·
+  <a href="https://github.com/spencernorton/mailbox">Mailbox</a> ·
   <a href="https://github.com/spencernorton/DH-Waypoint">DH-Waypoint</a> ·
   <a href="https://github.com/spencernorton/armiger">Armiger</a> ·
   <a href="https://github.com/spencernorton/arrmes">Arrmes</a> ·
