@@ -11,7 +11,7 @@ from armiger.foundry import CAT11, FOUNDRY_VERSION, RustMmapMidxV3, V4Gen4UltraP
 
 
 def test_foundry_v500_version_and_manifest():
-    assert armiger.__version__ == "5.0.2"
+    assert armiger.__version__ == "5.0.3"
     assert FOUNDRY_VERSION == "5.0.0"
     assert len(CAT11) == 11
     assert artifacts.MANIFEST["model_version"] == "5.0.0"
@@ -69,3 +69,37 @@ def test_foundry_gen5_live_if_rust_core_available():
         assert trap["honeypot_trap"]["is_honeypot_trap"] is True
     finally:
         ad.close()
+
+
+@pytest.mark.parametrize(
+    "name, is_anime, expected",
+    [
+        ("[Group] Example-Show - 04 [F79C11D9].mkv", False, ("Example-Show", None, 4, None)),
+        ("[Group]_Example_Show_-_07v2_[720p].mkv", False, ("Example Show", None, 7, None)),
+        ("[Group] Example Show S2 - 05 (1080p) [ABCDEF12].mkv", False, ("Example Show", 2, 5, None)),
+        ("[Group] Example Show (2019) - 05 (1080p).mkv", False, ("Example Show", None, 5, None)),
+        ("[Group] Example Show - 0892 ~ 1089 [720p]", False, ("Example Show", None, 892, 1089)),
+        ("Example Show - 12 1080p WEB x264", False, ("Example Show", None, 12, None)),
+        ("Example Show - 894", True, ("Example Show", None, 894, None)),
+        ("Example Show - S01E03 - 24 [1080p].mkv", False, ("Example Show", 1, 3, None)),
+    ],
+)
+def test_parse_dash_episode_numbers(name, is_anime, expected):
+    p = parse_release_metadata(name, is_anime=is_anime)
+    assert (p["title"], p.get("season"), p.get("episode"), p.get("episode_end")) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Example Artist - 21 [FLAC]",
+        "Example Show - 894",
+        "Example Artist - 99 Example Songs [1080p].mkv",
+        "Example Film - 2049 [1080p].mkv",
+        "Example Saga - 01 (2001) [1080p].mkv",
+        "[Group] Example Show - 06.5 [1080p].mkv",
+        "Example Area 51 [1080p].mkv",
+    ],
+)
+def test_dash_numbers_that_are_not_episodes(name):
+    assert "episode" not in parse_release_metadata(name)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.0.3 — 2026-12-18
+
+- Read anime episode numbers that have no `SxxEyy`. `plugin_trace.parsed_release` returned no `episode` for names such as `[Group] Example Show - 04 [1080p].mkv` and left the number in `title`. It now reads a number after ` - `, including `04v2`, ranges such as `01 ~ 12`, and `S2 - 05`.
+- The number counts as an episode only when the name shows it is video (resolution, video codec, video extension or CRC tag) or the model classified the torrent as anime, so an album such as `Example Artist - 21 [FLAC]` is unchanged. `season` is set only when the name gives one, so absolute numbers are returned as written.
+- Classification, model bundle 5.0.0 and all other `parsed_release` fields are unchanged.
+
 ## 5.0.2 — 2026-12-15
 
 - Fix classification of a torrent whose name is empty or only whitespace. Building its sanitised title called a method that does not exist (`AnonymityGuard.sanitize_title`), so the whole batch raised `AttributeError`. The Bitmagnet and Rats Search connectors log the error and retry, so a poller that met such a torrent stopped classifying anything while that torrent was among its recent untagged torrents. Present since 4.0.0 in the default Foundry engine.

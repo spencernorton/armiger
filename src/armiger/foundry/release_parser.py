@@ -34,6 +34,15 @@ _RE_GROUP_TAIL = re.compile(r"-([A-Za-z0-9]{2,20})(?:\.(?:mkv|mp4|avi|ts|m4v|mp3
 _RE_CUT_TITLE = re.compile(
     r"(?i)(?:[\(\[]\s*(?:19|20)\d\d\s*[\)\]]|\b(?:19[2-9]\d|20[0-3]\d)\b|\bS\d{1,2}(?:E\d{1,3})?\b|\b(?:2160p|1080p|720p|480p|4k|web-?dl|webrip|blu-?ray|bdrip|hdtv|dvdrip|remux|x264|x265|hevc)\b)"
 )
+# Fansub numbering without SxxEyy: "Title - 04v2 [1080p]", "Title - 0892 ~ 1089 [Batch]". The number must end the
+# name or sit before a bracket, resolution or extension; years and "01 (2001)" film collections are not episodes.
+_NOT_YEAR = r"(?!(?:19|20)\d\d(?!\d))"
+_RE_DASH_EP = re.compile(
+    rf"(?i)[\s_.]-[\s_.]+{_NOT_YEAR}(\d{{2,4}})(?:v\d)?(?:\s*[-~]\s*{_NOT_YEAR}(\d{{2,4}})(?:v\d)?)?"
+    r"(?=[\s_.]*(?:$|[\[【](?!\s*(?:19|20)\d\d\s*[\]】])|\((?!\s*(?:19|20)\d\d\s*\))|(?:2160|1080|720|576|480)[pi]\b)"
+    r"|\.[a-z][a-z0-9]{1,3}$)"
+)
+_RE_VIDEO_FILE = re.compile(r"(?i)\.(?:mkv|mp4|avi|m4v|webm|ogm|ts)$|\[[0-9a-f]{8}\]")
 
 
 def decode_trust_flags(mask: int) -> list[str]:
@@ -44,8 +53,12 @@ def decode_trust_flags(mask: int) -> list[str]:
     return [name for bit, name in TRUST_FLAG_NAMES if (m & bit) != 0]
 
 
-def parse_release_metadata(name: str, *, trust_mask: int = 0) -> dict[str, Any]:
-    """Extract structured release fields (`title`, `year`, `season`, `episode`, `res`, `source`, `vcodec`, `hdr`, `acodec`, `edition`, `group`)."""
+def parse_release_metadata(name: str, *, trust_mask: int = 0, is_anime: bool = False) -> dict[str, Any]:
+    """Extract structured release fields (`title`, `year`, `season`, `episode`, `res`, `source`, `vcodec`, `hdr`, `acodec`, `edition`, `group`).
+
+    `Title - 04` has the same shape as the album `Artist - 21`, so it counts as an episode only when the name
+    shows it is video or the caller passes `is_anime`. Such an episode has no `season` unless the name gives one.
+    """
     raw = str(name or "").strip()
     if not raw:
         return {"title": "", "trust_flags": decode_trust_flags(trust_mask)}
@@ -57,9 +70,16 @@ def parse_release_metadata(name: str, *, trust_mask: int = 0) -> dict[str, Any]:
         lead_group = m_brk.group(1).strip()
         work = work[m_brk.end():].strip()
 
+    m_res = _RE_RES.search(raw)
+    m_vc = _RE_VCODEC.search(raw)
+    m_se = _RE_SE_SPAN.search(raw)
+    m_ep = None
+    if not (m_se and m_se.group(2)) and (is_anime or m_res or m_vc or _RE_VIDEO_FILE.search(raw)):
+        m_ep = _RE_DASH_EP.search(work)
+
     # Canonical clean title prefix
-    m_cut = _RE_CUT_TITLE.search(work)
-    title_raw = work[:m_cut.start()] if m_cut and m_cut.start() >= 2 else work
+    cuts = [m.start() for m in (_RE_CUT_TITLE.search(work), m_ep) if m and m.start() >= 2]
+    title_raw = work[:min(cuts)] if cuts else work
     title = " ".join(re.sub(r"[\._]+", " ", title_raw).strip(" -–—_[]()").split())
 
     years = [int(y) for y in _RE_YEAR.findall(raw)]
@@ -68,15 +88,17 @@ def parse_release_metadata(name: str, *, trust_mask: int = 0) -> dict[str, Any]:
     season = None
     episode_start = None
     episode_end = None
-    m_se = _RE_SE_SPAN.search(raw)
     if m_se:
         season = int(m_se.group(1))
         if m_se.group(2):
             episode_start = int(m_se.group(2))
         if m_se.group(3):
             episode_end = int(m_se.group(3))
+    if m_ep:
+        episode_start = int(m_ep.group(1))
+        if m_ep.group(2):
+            episode_end = int(m_ep.group(2))
 
-    m_res = _RE_RES.search(raw)
     res = m_res.group(1).lower() if m_res else None
     if res in ("4k", "uhd"):
         res = "2160p"
@@ -84,7 +106,6 @@ def parse_release_metadata(name: str, *, trust_mask: int = 0) -> dict[str, Any]:
     srcs = [x.lower().replace("-", "") for x in _RE_SRC.findall(raw)]
     src = "remux" if "remux" in srcs else (srcs[0] if srcs else None)
 
-    m_vc = _RE_VCODEC.search(raw)
     vcodec = m_vc.group(1).lower().replace(".", "").replace("-", "") if m_vc else None
 
     hdr_tags = sorted({h.lower().replace(" ", "").replace("-", "").replace("_", "") for h in _RE_HDR.findall(raw)})

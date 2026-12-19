@@ -763,7 +763,7 @@ class ArmigerFoundryGen4Runtime:
             if self.gen45_mode:
                 t_mask = int(rf["trust_flags"][i]) if "trust_flags" in rf else 0
                 rec["trust_flags"] = decode_trust_flags(t_mask)
-                rec["parsed_release"] = parse_release_metadata(str(r.get("name") or ""), trust_mask=t_mask)
+                rec["parsed_release"] = parse_release_metadata(str(r.get("name") or ""), trust_mask=t_mask, is_anime=is_anime)
                 if stage25_routed[i]:
                     rec["stage25_routed"] = True
                 if self._grab_priors is not None:
