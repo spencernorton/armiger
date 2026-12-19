@@ -18,7 +18,7 @@ TRUST_FLAG_NAMES: tuple[tuple[int, str], ...] = (
 )
 
 _RE_BRK_LEAD = re.compile(r"^\s*[\[\(【]([^\]\)】]{2,32})[\]\)】]\s*")
-_RE_YEAR = re.compile(r"(?<![0-9])(19[2-9][0-9]|20[0-3][0-9])(?![0-9])")
+_RE_YEAR = re.compile(r"(?<![0-9])(19[2-9][0-9]|20[0-3][0-9])(?![0-9]|[xX](?:1[0-9]|[2-9])[0-9]{2})")
 _RE_SE_SPAN = re.compile(r"(?i)\bS(\d{1,2})(?:[._ -]?E(\d{1,3})(?:[._ -]?E?(\d{1,3}))?)?\b")
 _RE_RES = re.compile(r"(?i)\b(2160p|4k|uhd|1080p|1080i|720p|576p|480p)\b")
 _RE_SRC = re.compile(
@@ -38,10 +38,18 @@ _RE_CUT_TITLE = re.compile(
 # name or sit before a bracket, resolution or extension; years and "01 (2001)" film collections are not episodes.
 _NOT_YEAR = r"(?!(?:19|20)\d\d(?!\d))"
 _RE_DASH_EP = re.compile(
-    rf"(?i)[\s_.]-[\s_.]+{_NOT_YEAR}(\d{{2,4}})(?:v\d)?(?:\s*[-~]\s*{_NOT_YEAR}(\d{{2,4}})(?:v\d)?)?"
+    rf"(?i)[\s_.]-[\s_.]+{_NOT_YEAR}(?P<ep>\d{{2,4}})(?:v\d)?(?:\s*[-~]\s*{_NOT_YEAR}(?P<end>\d{{2,4}})(?:v\d)?)?"
     r"(?=[\s_.]*(?:$|[\[【](?!\s*(?:19|20)\d\d\s*[\]】])|\((?!\s*(?:19|20)\d\d\s*\))|(?:2160|1080|720|576|480)[pi]\b)"
     r"|\.[a-z][a-z0-9]{1,3}$)"
 )
+# "1x05", "Ep 12", "Episode 12", "E05", each with an optional range end. `_episode_keys_from_text` in
+# `_r12_features_base.py` reads the same styles as a model input, so it cannot change; a test compares the two.
+_RE_NAMED_EP = re.compile(
+    rf"(?i)(?<![a-z0-9])(?:(?P<season>\d{{1,2}})x(?!(?:264|265))(?=\d\d)|(?:episodes?|ep)[\s._-]*|e(?=\d\d)){_NOT_YEAR}(?P<ep>\d{{1,4}})(?:v\d)?"
+    rf"(?:\s*[-~]\s*(?:\d{{1,2}}x|episode|ep|e)?[\s.]*{_NOT_YEAR}(?P<end>\d{{1,4}}))?(?![a-z0-9])"
+)
+_RE_BRACKET_EPS = re.compile(rf"[\[(]{_NOT_YEAR}(?P<ep>\d{{2,4}})\s*[-~]\s*(?P<end>\d{{2,4}})[\])]")
+_RE_SEASON = re.compile(r"(?i)\bseasons?[\s._-]*(\d{1,2})(?!\d)|\b(\d{1,2})(?:st|nd|rd|th)[\s._]season\b")
 _RE_VIDEO_FILE = re.compile(r"(?i)\.(?:mkv|mp4|avi|m4v|webm|ogm|ts)$|\[[0-9a-f]{8}\]")
 
 
@@ -53,11 +61,11 @@ def decode_trust_flags(mask: int) -> list[str]:
     return [name for bit, name in TRUST_FLAG_NAMES if (m & bit) != 0]
 
 
-def parse_release_metadata(name: str, *, trust_mask: int = 0, is_anime: bool = False) -> dict[str, Any]:
+def parse_release_metadata(name: str, *, trust_mask: int = 0, is_tv: bool = False) -> dict[str, Any]:
     """Extract structured release fields (`title`, `year`, `season`, `episode`, `res`, `source`, `vcodec`, `hdr`, `acodec`, `edition`, `group`).
 
-    `Title - 04` has the same shape as the album `Artist - 21`, so it counts as an episode only when the name
-    shows it is video or the caller passes `is_anime`. Such an episode has no `season` unless the name gives one.
+    `Title - 04` has the same shape as the album `Artist - 21`, so a number without `SxxEyy` counts as an episode
+    only when the name shows it is video or the caller passes `is_tv`. It has no `season` unless the name gives one.
     """
     raw = str(name or "").strip()
     if not raw:
@@ -73,12 +81,16 @@ def parse_release_metadata(name: str, *, trust_mask: int = 0, is_anime: bool = F
     m_res = _RE_RES.search(raw)
     m_vc = _RE_VCODEC.search(raw)
     m_se = _RE_SE_SPAN.search(raw)
+    m_sn = None if m_se else _RE_SEASON.search(work)
     m_ep = None
-    if not (m_se and m_se.group(2)) and (is_anime or m_res or m_vc or _RE_VIDEO_FILE.search(raw)):
-        m_ep = _RE_DASH_EP.search(work)
+    if not (m_se and m_se.group(2)) and (is_tv or m_res or m_vc or _RE_VIDEO_FILE.search(raw)):
+        m_ep = _RE_NAMED_EP.search(work) or _RE_DASH_EP.search(work) or _RE_BRACKET_EPS.search(work)
+    # "Example Season 2 2008" and "Example Episode 4 1977" are films unless the caller knows better.
+    if not (is_tv or m_se or (m_sn and m_ep)) and (m := m_sn or m_ep) and m.re is not _RE_DASH_EP and _RE_YEAR.search(work, m.end()):
+        m_sn = m_ep = None
 
     # Canonical clean title prefix
-    cuts = [m.start() for m in (_RE_CUT_TITLE.search(work), m_ep) if m and m.start() >= 2]
+    cuts = [m.start() for m in (_RE_CUT_TITLE.search(work), _RE_SE_SPAN.search(work), m_sn, m_ep) if m and m.start() >= 2]
     title_raw = work[:min(cuts)] if cuts else work
     title = " ".join(re.sub(r"[\._]+", " ", title_raw).strip(" -–—_[]()").split())
 
@@ -94,10 +106,15 @@ def parse_release_metadata(name: str, *, trust_mask: int = 0, is_anime: bool = F
             episode_start = int(m_se.group(2))
         if m_se.group(3):
             episode_end = int(m_se.group(3))
+    elif m_sn:
+        season = int(m_sn.group(1) or m_sn.group(2))
     if m_ep:
-        episode_start = int(m_ep.group(1))
-        if m_ep.group(2):
-            episode_end = int(m_ep.group(2))
+        ep = m_ep.groupdict()
+        episode_start = int(ep["ep"])
+        if ep["end"]:
+            episode_end = int(ep["end"])
+        if season is None and ep.get("season"):
+            season = int(ep["season"])
 
     res = m_res.group(1).lower() if m_res else None
     if res in ("4k", "uhd"):

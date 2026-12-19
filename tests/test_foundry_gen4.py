@@ -7,6 +7,7 @@ import pytest
 
 import armiger
 from armiger import artifacts
+from armiger._r12_features_base import _episode_keys_from_text
 from armiger.foundry import CAT11, FOUNDRY_VERSION, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
 
 
@@ -72,7 +73,7 @@ def test_foundry_gen5_live_if_rust_core_available():
 
 
 @pytest.mark.parametrize(
-    "name, is_anime, expected",
+    "name, is_tv, expected",
     [
         ("[Group] Example-Show - 04 [F79C11D9].mkv", False, ("Example-Show", None, 4, None)),
         ("[Group]_Example_Show_-_07v2_[720p].mkv", False, ("Example Show", None, 7, None)),
@@ -84,8 +85,8 @@ def test_foundry_gen5_live_if_rust_core_available():
         ("Example Show - S01E03 - 24 [1080p].mkv", False, ("Example Show", 1, 3, None)),
     ],
 )
-def test_parse_dash_episode_numbers(name, is_anime, expected):
-    p = parse_release_metadata(name, is_anime=is_anime)
+def test_parse_dash_episode_numbers(name, is_tv, expected):
+    p = parse_release_metadata(name, is_tv=is_tv)
     assert (p["title"], p.get("season"), p.get("episode"), p.get("episode_end")) == expected
 
 
@@ -103,3 +104,60 @@ def test_parse_dash_episode_numbers(name, is_anime, expected):
 )
 def test_dash_numbers_that_are_not_episodes(name):
     assert "episode" not in parse_release_metadata(name)
+
+
+# Styles the model's own episode reader does not cover: plural, four digits, bracketed range, and "2nd Season" (read as S04).
+_BEYOND_MODEL_READER = ("Episodes 21-30", "E1071", "[01-12]", "2nd Season")
+
+
+@pytest.mark.parametrize(
+    "name, season, episode, episode_end",
+    [
+        ("Example.Show.S01E02.1080p.WEB-DL.x264-GRP.mkv", 1, 2, None),
+        ("Example.Show.S01E02E03.720p.HDTV.x264-GRP", 1, 2, 3),
+        ("Example.Show.S01E02-E04.720p.HDTV.x264-GRP", 1, 2, 4),
+        ("Example.Show.1x05.HDTV.XviD-GRP.avi", 1, 5, None),
+        ("Example Show 1x05-1x06 HDTV x264", 1, 5, 6),
+        ("Example Show Season 1 Episode 5 720p", 1, 5, None),
+        ("Example Show Season 1, Episodes 21-30 720p", 1, 21, 30),
+        ("Example Show S03 EP08 720p", 3, 8, None),
+        ("Example.Show.E05.1080p.WEB", None, 5, None),
+        ("Example.Show.E1071.1080p.WEB", None, 1071, None),
+        ("Example Show Ep 12 [720p]", None, 12, None),
+        ("Example Show Episode 12 1080p", None, 12, None),
+        ("Example.Show.EP01-16.HD1080P.x264", None, 1, 16),
+        ("[Group] Example Show - 04 (1920x1080 x265 AAC).mkv", None, 4, None),
+        ("[Group] Example Show Season 2 - 10 [1080p].mkv", 2, 10, None),
+        ("[Group] Example Show 2nd Season - 04 [1080p].mkv", 2, 4, None),
+        ("[Group] Example Show [01-12][1080p]", None, 1, 12),
+        ("Example Show Season 2", 2, None, None),
+        ("Example.Show.S01.1080p.BluRay.x265-GRP", 1, None, None),
+    ],
+)
+def test_episode_styles_agree_with_the_model_reader(name, season, episode, episode_end):
+    p = parse_release_metadata(name)
+    assert (p["title"], p.get("season"), p.get("episode"), p.get("episode_end")) == ("Example Show", season, episode, episode_end)
+    assert "year" not in p
+    if episode and not any(b in name for b in _BEYOND_MODEL_READER):
+        key = f"s{season:02d}e{episode:03d}" if season else f"ep{episode:04d}"
+        assert key in _episode_keys_from_text(name)
+
+
+@pytest.mark.parametrize(
+    "name, season, episode",
+    [
+        ("Example Season 2 2008 1080p", 2, None),
+        ("Example Episode 4 1977 1080p", None, 4),
+        ("Example Show EP 3", None, 3),
+    ],
+)
+def test_numbers_that_need_the_caller_to_say_tv(name, season, episode):
+    assert not {"season", "episode"} & parse_release_metadata(name).keys()
+    p = parse_release_metadata(name, is_tv=True)
+    assert (p.get("season"), p.get("episode")) == (season, episode)
+
+
+def test_frame_size_is_not_a_year():
+    assert "year" not in parse_release_metadata("[Group] Example Show - 04 (1920x1080 AAC).mkv")
+    for name in ("Example.Race.2024x83.1080p", "Example.Race.2024x124.1080p", "Example Film 2024 [1920x1080]"):
+        assert parse_release_metadata(name)["year"] == 2024

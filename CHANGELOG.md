@@ -2,8 +2,9 @@
 
 ## 5.0.3 — 2026-12-18
 
-- Read anime episode numbers that have no `SxxEyy`. `plugin_trace.parsed_release` returned no `episode` for names such as `[Group] Example Show - 04 [1080p].mkv` and left the number in `title`. It now reads a number after ` - `, including `04v2`, ranges such as `01 ~ 12`, and `S2 - 05`.
-- The number counts as an episode only when the name shows it is video (resolution, video codec, video extension or CRC tag) or the model classified the torrent as anime, so an album such as `Example Artist - 21 [FLAC]` is unchanged. `season` is set only when the name gives one, so absolute numbers are returned as written.
+- Read every common season and episode style in `plugin_trace.parsed_release`, not only `SxxEyy`: `1x05`, `Ep 12`, `Episode 12`, `E05`, `Season 2`, `2nd Season`, `Season 1 Episode 5`, joined `S01E02E03`, anime numbers such as `[Group] Example Show - 04 [1080p].mkv` and `S2 - 05`, and ranges such as `(01-12)` and `EP01-16`. These names returned no `season` or `episode`, and some kept the number in `title`.
+- A number without `SxxEyy` counts as an episode only when the name shows it is video (resolution, video codec, video extension or CRC tag) or the model classified the torrent as TV or anime, so an album such as `Example Artist - 21 [FLAC]` is unchanged. `season` is set only when the name gives one, so absolute numbers are returned as written.
+- Stop reading a frame size such as `1920x1080` as the year 1920.
 - Classification, model bundle 5.0.0 and all other `parsed_release` fields are unchanged.
 
 ## 5.0.2 — 2026-12-15
