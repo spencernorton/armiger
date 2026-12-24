@@ -1058,7 +1058,7 @@ class RSIUpdateAggregator:
             stats["skipped"] = "insufficient_or_single_class_samples"
             return None, stats
         torch.manual_seed(int(seed))
-        adapter = copy.deepcopy(base_adapter)
+        adapter = copy.deepcopy(base_adapter._as_torch())
         adapter.eval()
         named = dict(adapter.named_parameters())
         missing = [n for n in trainable if n not in named]

@@ -1,5 +1,20 @@
 # Resources and measurement scope
 
+## The HTTP service in 5.1.0
+
+Both versions ran with the published container command on the same x86-64 host,
+limited to one CPU and 512 MiB. "Own memory" is the container's anonymous memory.
+The rest is cached files, which the kernel can drop.
+
+| | 5.0.3 | 5.1.0 |
+| --- | ---: | ---: |
+| Image | 1.9 GB | 599 MB |
+| Ready after | 2.8 s | 1.3 s |
+| Own memory after start-up | 372 MiB | 89 MiB |
+| Own memory after 18,000 requests | 369 MiB | 92 MiB |
+| Highest total, cached files included | 512 MiB (the limit) | 200 MiB |
+| Typical request, two clients at once | 89 ms | 4.6 ms |
+
 ## Armiger Ultra v5.0.0 (Foundry Gen-5) Resource Envelope
 
 - **Active weights:** **`30.2 MB`** (`30,171,740` bytes across `18` active files, excluding optional `.midx` catalog — `21.1x` smaller than `v3.11` and `7.0x` smaller than `v3.18.0`).

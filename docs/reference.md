@@ -11,10 +11,10 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
-On Windows, use `py -3.12 -m venv .venv` and `.venv\Scripts\Activate.ps1` instead of the last two commands. On Linux, install CPU-only PyTorch first: `python -m pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+On Windows, use `py -3.12 -m venv .venv` and `.venv\Scripts\Activate.ps1` instead of the last two commands. The service and NumPy swarm adapter do not need PyTorch. The optional `ultra` and `torch` extras remain available for local training tooling; neither is required for classification.
 
 ```bash
-python -m pip install '.[ultra]'
+python -m pip install .
 python -m armiger download
 python examples/classify.py
 ```
@@ -78,7 +78,7 @@ result = model.predict({"name": "Sintel.2010.1080p.WEBM", "files": []})
 
 | Component | Module | Role |
 | --- | --- | --- |
-| Swarm survival | `armiger.swarm_survival` | Residual adapter estimating swarm viability; needs `swarm_adapter.pt` and PyTorch |
+| Swarm survival | `armiger.swarm_survival` | NumPy residual adapter estimating swarm viability; needs `swarm_adapter.pt` |
 | Swarm priors | `armiger.swarm_priors` | Tracker/source normalization and download-outcome priors |
 | Catalog | `armiger.zero_cue_plugin` | Hashed offline title lookup and file-tree disambiguation |
 | Audio guard | `armiger.audio_language_guard` | Audio/title/subtitle rules and anime dub interpretation |
@@ -90,7 +90,7 @@ The complete pipeline composes these components. Most callers need only `Armiger
 
 ## Compatibility and versions
 
-Library version 5.0.3 uses model version 5.0.0. Existing flat imports such as `armiger_inference` and `armiger_ultra_pipeline` remain compatibility aliases for this release; new code should import from `armiger`. `ArmigerPipeline` aliases `ArmigerUltraPipeline`.
+Library version 5.1.0 uses model version 5.0.0. Existing flat imports such as `armiger_inference` and `armiger_ultra_pipeline` remain compatibility aliases for this release; new code should import from `armiger`. `ArmigerPipeline` aliases `ArmigerUltraPipeline`.
 
 Model weights, vocabulary, calibration, adapter and catalog must be from a compatible bundle. Do not mix assets from different releases. The complete `all` download also includes the PyTorch checkpoint for tooling that needs it.
 

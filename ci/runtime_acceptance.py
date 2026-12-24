@@ -199,6 +199,24 @@ def classify(stack, connector=None):
                  **({"malformed_classification": malformed} if connector else {})}
 
 
+def waypoint(url):
+    """Answer one DH-Waypoint processor job with the real model."""
+    manifest = request(url + "/v1/manifest")
+    assert manifest["contract"] == "dh-waypoint.processor.v1", manifest
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+    result = request(url + "/v1/process", {
+        "contract": manifest["contract"], "processor": manifest["processor"],
+        "job_id": "1" * 64, "input_revision": "2" * 64, "pipeline_revision": "3" * 64,
+        "configuration_digest": "4" * 64, "configuration": {}, "deadline": deadline,
+        "stage": "classify", "capabilities": manifest["capabilities"],
+        "input": {"info_hash": ITEM["infoHash"], "name": ITEM["name"], "size": ITEM["size"], "files": ITEM["files"]}})
+    assert result["outcome"] == "completed", result
+    proposal = result["proposal"]
+    assert proposal["content_type"] == "movie", result
+    assert (proposal["extraction"]["title"], proposal["extraction"]["year"]) == ("Tears of Steel", 2012), result
+    return {"manifest": manifest, "result": result}
+
+
 def rats_sql(stack, sql):
     code = """import json,sys
 sys.path.insert(0,'/opt/connectors/rats-search')
@@ -327,7 +345,8 @@ def main():
     with Stack("standalone", args.image, args.evidence) as stack:
         stack.compose("up", "-d")
         stack.image_is_running(args.image)
-        _, result["standalone"] = classify(stack)
+        url, result["standalone"] = classify(stack)
+        result["standalone"]["dh_waypoint"] = waypoint(url)
     result["bitmagnet"] = bitmagnet(args.image, args.evidence)
     with Stack("rats-search", args.image, args.evidence, args.rats_image, http_only=not args.rats_image) as stack:
         stack.compose("up", "-d", timeout=240)

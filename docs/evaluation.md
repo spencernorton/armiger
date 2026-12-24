@@ -134,7 +134,7 @@ The release accepts a 0.3–2.0 percentage-point decline from the internal Pre-G
 From an installed development checkout:
 
 ```bash
-python -m pip install -e '.[ultra,dev]'
+python -m pip install -e '.[dev]'
 PYTHONPATH=benchmarks python benchmarks/build_canonical_eval_vectors.py
 PYTHONPATH=benchmarks python benchmarks/generate_canonical_charts.py
 python benchmarks/generate_readme_overview.py

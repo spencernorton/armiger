@@ -8,11 +8,11 @@ import pytest
 import armiger
 from armiger import artifacts
 from armiger._r12_features_base import _episode_keys_from_text
-from armiger.foundry import CAT11, FOUNDRY_VERSION, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
+from armiger.foundry import CAT11, FOUNDRY_VERSION, ArmigerFoundryGen4Runtime, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
 
 
 def test_foundry_v500_version_and_manifest():
-    assert armiger.__version__ == "5.0.3"
+    assert armiger.__version__ == "5.1.0"
     assert FOUNDRY_VERSION == "5.0.0"
     assert len(CAT11) == 11
     assert artifacts.MANIFEST["model_version"] == "5.0.0"
@@ -70,6 +70,8 @@ def test_foundry_gen5_live_if_rust_core_available():
         assert trap["honeypot_trap"]["is_honeypot_trap"] is True
     finally:
         ad.close()
+    runtime = ArmigerFoundryGen4Runtime(model_dir, intra_threads=2)
+    assert runtime.s_tier0.get_session_options().intra_op_num_threads == 2
 
 
 @pytest.mark.parametrize(
@@ -141,6 +143,27 @@ def test_episode_styles_agree_with_the_model_reader(name, season, episode, episo
     if episode and not any(b in name for b in _BEYOND_MODEL_READER):
         key = f"s{season:02d}e{episode:03d}" if season else f"ep{episode:04d}"
         assert key in _episode_keys_from_text(name)
+
+
+@pytest.mark.parametrize(
+    "name, season, episode, episode_end",
+    [
+        ("Example.Show.S01E1161.Some.Title.1080p.WEB-DL", 1, 1161, None),
+        ("Example Show S21E1089-1091 1080p WEB-DL", 21, 1089, 1091),
+        ("Example_Show_S02E05-E07_1080p.mkv", 2, 5, 7),
+        ("Example Show S02E03v2 VOSTFR 720p WEB x264", 2, 3, None),
+        ("Example.Show.S04E03HDTV.mp4", 4, 3, None),
+        ("示例节目S09E01-24", 9, 1, 24),
+        ("Example Show [S02E01-S02E22][BluRay.720p.x264]", 2, 1, 22),
+        ("Example.Show.S06E13.39.Differences.1080p.WEBRip.x264", 6, 13, None),
+        ("Example.Show.S14E06.201.HDTV.XviD-GRP", 14, 6, None),
+        ("Example.Show.S01E05-2024.1080p", 1, 5, None),
+        ("Example_Show_S02_2025_1080p", 2, None, None),
+    ],
+)
+def test_season_and_episode_marker_edges(name, season, episode, episode_end):
+    p = parse_release_metadata(name, is_tv=True)
+    assert (p.get("season"), p.get("episode"), p.get("episode_end")) == (season, episode, episode_end)
 
 
 @pytest.mark.parametrize(

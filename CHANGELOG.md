@@ -1,5 +1,15 @@
 # Changelog
 
+## 5.1.0 — 2026-12-24
+
+- Answer the [DH-Waypoint processor protocol](docs/dh-waypoint.md) in the HTTP service itself (`GET /v1/manifest`, `GET /v1/status`, `POST /v1/process`, `POST /v1/process_batch`), so DH-Waypoint needs one Armiger container and no bridge. It proposes the category, the title, year, season and episodes, the audio language and safety exclusions. `ARMIGER_PROCESSOR_TOKEN` optionally protects these four paths. The existing endpoints are unchanged.
+- Serve without PyTorch. After start-up the service holds 89 MiB of memory of its own instead of 372 MiB, it is ready in 1.3 s instead of 2.8 s, and the image is 599 MB instead of 1.9 GB. With a limit of one CPU, a typical request takes 4.6 ms instead of 89 ms. The swarm adapter now runs on NumPy; the `torch` and `ultra` extras remain for local training tools.
+- Judge a torrent whose only file has the torrent's own name by that name once, not twice. This is how DH-Waypoint sends a single-file torrent. On 5,459 labelled torrents sent that way, the category is right for 94.6% instead of 94.1%. All other predictions are unchanged.
+- Read the title of films and shows better in `plugin_trace.parsed_release`. On 5,237 labelled names that were not used to develop it, the title now equals the labelled one for 84.2%, up from 56.6%. It leaves out site prefixes, release tags and the season part, and uses the largest video's name if the torrent's name has no title.
+- Read season and episode markers next to underscores or CJK letters (`星河往事S09E01-24`), with a version tag (`S01E05v2`) and with four-digit episodes: `S01E1161` was read as episode 116.
+- Turn off ONNX Runtime's usage reporting to Microsoft, which its recent official Linux builds switch on by default. Set `ORT_DISABLE_TELEMETRY=0` to allow it.
+- The real-container acceptance also answers a DH-Waypoint job. Model bundle 5.0.0 is unchanged.
+
 ## 5.0.3 — 2026-12-18
 
 - Read every common season and episode style in `plugin_trace.parsed_release`, not only `SxxEyy`: `1x05`, `Ep 12`, `Episode 12`, `E05`, `Season 2`, `2nd Season`, `Season 1 Episode 5`, joined `S01E02E03`, anime numbers such as `[Group] Example Show - 04 [1080p].mkv` and `S2 - 05`, and ranges such as `(01-12)` and `EP01-16`. These names returned no `season` or `episode`, and some kept the number in `title`.

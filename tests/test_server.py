@@ -1,4 +1,5 @@
 """HTTP contract and invalid-input recovery for the standalone service."""
+import http.client
 import json
 import threading
 import urllib.error
@@ -31,6 +32,28 @@ def test_classification_and_health(service):
         assert key in health
     request = urllib.request.Request(service + "/v1/classify", data=b'{"name":"Sintel.2010.mkv"}', headers={"Content-Type": "application/json"})
     assert json.load(urllib.request.urlopen(request))["category"] == "movie"
+
+
+def test_http11_keep_alive_and_waypoint_routes(service):
+    host_port = service.removeprefix("http://")
+    host, port = host_port.split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    try:
+        conn.request("GET", "/v1/manifest")
+        r1 = conn.getresponse()
+        assert r1.status == 200
+        assert r1.version == 11
+        manifest = json.loads(r1.read())
+        assert manifest["contract"] == "dh-waypoint.processor.v1"
+
+        conn.request("GET", "/v1/status")
+        r2 = conn.getresponse()
+        assert r2.status == 200
+        status_doc = json.loads(r2.read())
+        assert status_doc["state"] == "ready"
+        assert status_doc["processor"] == manifest["processor"]
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("body", [b"not json", b"[]", b"{}", b'{"name":3}'])
