@@ -85,7 +85,7 @@ _SOFT_UPPER_RE = re.compile(rf"(?:[\s._+]+|\s+-\s+)(?:{_SOFT_CS})\s*$")
 # Right before a broadcast date, "RAW" is part of the show's name and not a "no subtitles" tag
 _DATED_RAW_RE = re.compile(r"(?<![A-Za-z0-9])RAW(?=[\s._-]+(?:19|20)\d{2}[\s._-]\d{2}[\s._-]\d{2}(?!\d))")
 _SOFT_FULL_CI_RE, _SOFT_FULL_CS_RE = re.compile(rf"^(?:{_SOFT_CI})$", re.I), re.compile(rf"^(?:{_SOFT_CS})$")
-_META_PAREN_SOFT_RE = re.compile(rf"^(?:{_SOFT_CI}|{_SOFT_CS}|USA|UK|USSR|СССР|[A-Z0-9-]{{2,6}}TV)(?:[\s.,/+]+[\w.+-]+){{0,3}}$", re.I)
+_META_PAREN_SOFT_RE = re.compile(rf"^(?:{_SOFT_CI}|{_SOFT_CS}|USA|UK|USSR|СССР|[A-Z0-9-]{{2,6}}TV)(?:[.+][\w.+-]*)?(?:[\s,/]+[\w.+-]+){{0,3}}$", re.I)
 _META_PAREN_WORD_RE = re.compile(r"^(?:by\s+|rip\s+by|vol\.?\s*\d|disc\s*\d|выпуск|коллекция)|режиссерск|расширенн|озвучк|перевод|русск|дубляж|оригинал|субтитр|subtitles?|titulky|audio\s+[A-Z]{2}", re.I)
 _SHORT_CODE_PAREN_RE = re.compile(r"^(?:[A-Za-z]{2,3}|\d{1,2})$")
 
@@ -121,6 +121,7 @@ _FANSUB_EP_RE = re.compile(r"\s+[1-9]\d{1,2}\s*$")
 _CJK_TRAIL_EP_RE = re.compile(r"(?<=[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])(?:\d{1,3}[-–~]\d{1,4}|0[1-9]\d?)\s*$")
 _CJK_TV_GLUED_EP_RE = re.compile(r"(?<=[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])\d{2,3}\s*$")
 _TRAIL_PUNCT_RE, _LEAD_PUNCT_RE = re.compile(r"[\s._\-–—:|+/,;~]+$"), re.compile(r"^[\s._\-–—:|+/,;~]+")
+_SEP_RUN_RE = re.compile(r"[\s._+]{5,}")  # long runs would make the searches below slow
 _SLASH_SEP_RE, _DOT_SEP_RE, _MULTI_WS_RE = re.compile(r"\s+[/／]\s+"), re.compile(r"(?<!\d)\.(?!\d)|\.(?=\s|$)"), re.compile(r"\s{2,}")
 _META_NUM_RE = re.compile(r"[\d\s.\-–~+vV#]+|\d{1,2}版|(?:19|20)\d{2}(?:[-–]\d{2,4})?|-+[^-]{2,25}-+")
 _RELEASE_YEAR_RE = re.compile(r"(?<![\dA-Za-z])(?:19[0-9]{2}|20[0-3][0-9])(?![\dpix]|[.,]\d{3}\b)")
@@ -247,7 +248,7 @@ def _clean_title(s: str, is_tv: bool, had_group: bool) -> str:
 def _extract_one(raw: str, is_tv: bool) -> str:
     if not raw or not isinstance(raw, str):
         return ""
-    s = raw.lstrip()[:600].replace("\xa0", " ").replace("\u3000", " ").strip()
+    s = _SEP_RUN_RE.sub(" ", raw.lstrip()[:600].replace("\xa0", " ").replace("\u3000", " ")).strip()
     if not s or not _WORD_RE.search(s):
         return ""
     s, had_group = _strip_leading(_DATED_RAW_RE.sub("Raw", _STRIP_EXT_RE.sub("", s)).strip())

@@ -90,7 +90,8 @@ YEARS = [
     ("1937", "1937", None),
     ("Silver_Harbor,2014", "Silver Harbor", 2014),
 ]
-HOSTILE = ["", None, 12345, "!!!---...", "\ud800\udfff", "[" * 4000, "a." * 5000, "(2020" * 2000, "第1季" * 3000, " - 01" * 3000]
+HOSTILE = ["", None, 12345, "!!!---...", "\ud800\udfff", "[" * 4000, "a." * 5000, "(2020" * 2000, "第1季" * 3000, " - 01" * 3000,
+           "Title (HD" + ".+" * 45 + "!) 2024", "Title (WEB" + "+" * 90 + ")", "Title 2024 " + "." * 500, "Title" + ". " * 300 + "x"]
 
 
 class TitleReaderTests(unittest.TestCase):
@@ -114,7 +115,7 @@ class TitleReaderTests(unittest.TestCase):
         for name in HOSTILE:
             self.assertIsInstance(read_title(name, None, is_tv=True), str)
             read_year(name, "x")
-        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertLess(time.perf_counter() - start, 0.5)
 
 
 if __name__ == "__main__":
