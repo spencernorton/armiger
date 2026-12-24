@@ -29,7 +29,7 @@ fn midx_ffi_len_ok<T>(len: usize) -> bool {
     elem == 0 || len <= (isize::MAX as usize) / elem
 }
 
-struct MmapRegion {
+pub(crate) struct MmapRegion {
     ptr: *const u8,
     len: usize,
     _file: File,
@@ -48,9 +48,8 @@ impl Drop for MmapRegion {
 impl MmapRegion {
     /// # Safety
     /// Caller must guarantee the backing file at `path` is immutable and never truncated or written
-    /// while the returned `MmapRegion` is live (in production, `mmgl_catalog_v3.midx` is `0444` inside
-    /// a `--read-only` container rootfs).
-    unsafe fn open(path: &str) -> Result<Self, String> {
+    /// while the returned `MmapRegion` is live. Model files are only ever replaced as a whole, by rename.
+    pub(crate) unsafe fn open(path: &str) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("open: {e}"))?;
         let meta = file.metadata().map_err(|e| format!("meta: {e}"))?;
         if !meta.is_file() {
@@ -58,8 +57,8 @@ impl MmapRegion {
         }
         let raw_len = meta.len();
         let len = usize::try_from(raw_len).map_err(|_| "len overflow".to_string())?;
-        if len < 160 || len > (isize::MAX as usize) {
-            return Err("invalid midx len".to_string());
+        if len == 0 || len > (isize::MAX as usize) {
+            return Err("invalid file length".to_string());
         }
         let raw = mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), 0);
         if raw == MAP_FAILED {
@@ -69,9 +68,6 @@ impl MmapRegion {
             munmap(raw, len);
             return Err("mmap null".to_string());
         }
-        unsafe {
-            madvise(raw, len, MADV_RANDOM);
-        }
         Ok(Self {
             ptr: raw as *const u8,
             len,
@@ -80,7 +76,7 @@ impl MmapRegion {
     }
 
     #[inline]
-    fn as_slice(&self) -> &[u8] {
+    pub(crate) fn as_slice(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.ptr, self.len) }
     }
 }
@@ -455,6 +451,10 @@ impl MidxMmapV3 {
     /// Backing file at `path` must remain immutable and un-truncated for the lifetime of `Self`.
     pub unsafe fn open(path: &str) -> Result<Self, String> {
         let region = MmapRegion::open(path)?;
+        if region.len < 160 {
+            return Err("invalid midx len".to_string());
+        }
+        madvise(region.ptr as *mut c_void, region.len, MADV_RANDOM);
         let b = region.as_slice();
         if b.get(0..8) != Some(b"MIDX0003") {
             return Err("bad magic".to_string());

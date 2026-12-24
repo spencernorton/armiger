@@ -59,14 +59,16 @@ pub struct PotionTable {
     ht: Vec<HashEntry>,
     strings: Vec<u8>,
     scales: Vec<f32>,
-    weights: Vec<i8>,
+    weights_off: usize,
+    file: midx_v3::MmapRegion,
 }
 
 impl PotionTable {
     fn load(path: &str) -> Result<Self, String> {
-        let mut f = File::open(path).map_err(|e| format!("open failed: {e}"))?;
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).map_err(|e| format!("read failed: {e}"))?;
+        // The weights, most of the file, are only ever read as numbers and stay in the page cache. Everything that is
+        // used for indexing is checked and copied below, so later reads cannot leave the mapping.
+        let file = unsafe { midx_v3::MmapRegion::open(path) }?;
+        let buf = file.as_slice();
         if buf.len() < 48 || &buf[0..8] != PIDX_MAGIC {
             return Err("invalid PIDX header".to_string());
         }
@@ -125,7 +127,6 @@ impl PotionTable {
             let o = scales_off + i * 4;
             scales.push(f32::from_le_bytes(buf[o..o + 4].try_into().unwrap()));
         }
-        let weights: Vec<i8> = buf[weights_off..expected_end].iter().map(|&b| b as i8).collect();
         Ok(Self {
             vocab_size,
             dim,
@@ -134,8 +135,15 @@ impl PotionTable {
             ht,
             strings,
             scales,
-            weights,
+            weights_off,
+            file,
         })
+    }
+
+    #[inline]
+    fn weights(&self, tid: usize) -> &[i8] {
+        let row = &self.file.as_slice()[self.weights_off + tid * self.dim..][..self.dim];
+        unsafe { slice::from_raw_parts(row.as_ptr() as *const i8, row.len()) }
     }
 
     #[inline]
@@ -262,7 +270,7 @@ impl PotionTable {
             let tid = dp_tok[pos];
             if (tid as usize) < self.vocab_size {
                 let sc = self.scales[tid as usize];
-                let w_row = &self.weights[(tid as usize) * dim..(tid as usize + 1) * dim];
+                let w_row = self.weights(tid as usize);
                 for d in 0..dim {
                     out[d] += (w_row[d] as f32) * sc;
                 }
@@ -1038,7 +1046,7 @@ impl PotionTable {
         for v in out_fp32[..dim].iter_mut() { *v = 0.0; }
         for tid in 0..self.vocab_size {
             let sc = self.scales[tid];
-            let src = &self.weights[tid * dim..(tid + 1) * dim];
+            let src = self.weights(tid);
             let dst = &mut out_fp32[(tid + 1) * dim..(tid + 2) * dim];
             for d in 0..dim {
                 dst[d] = (src[d] as f32) * sc;
@@ -1091,7 +1099,7 @@ pub unsafe extern "C" fn armiger_pidx_dequant_seq(
         } else {
             let tid = (tid1 - 1) as usize;
             let sc = tbl.scales[tid];
-            let src = &tbl.weights[tid * dim..(tid + 1) * dim];
+            let src = tbl.weights(tid);
             for d in 0..dim {
                 row_dst[d] = (src[d] as f32) * sc;
             }
@@ -3408,5 +3416,51 @@ mod sibling_prefix_tests {
     fn fewer_than_two_names_is_zero() {
         assert_eq!(sibling_prefix_regularity(&mut names(&[])), 0.0);
         assert_eq!(sibling_prefix_regularity(&mut names(&["a.mkv"])), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod potion_table_tests {
+    use super::PotionTable;
+
+    /// Two tokens "a" and "b" with three numbers each, in the PIDX0001 layout.
+    fn table() -> Vec<u8> {
+        let mut b = b"PIDX0001".to_vec();
+        for v in [2u32, 3, 1, 4, 2, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(48u64.to_le_bytes());
+        b.extend((48 + 4 * 24u64).to_le_bytes());
+        for (len, off) in [(1u16, 0u32), (0, 0), (1, 1), (0, 0)] {
+            b.extend(0u64.to_le_bytes());
+            b.extend(off.to_le_bytes());
+            b.extend(len.to_le_bytes());
+            b.extend([0, 0]);
+            b.extend(off.to_le_bytes());
+            b.extend(0f32.to_le_bytes());
+        }
+        b.extend(b"ab");
+        b.extend(0.5f32.to_le_bytes());
+        b.extend(2f32.to_le_bytes());
+        b.extend([1u8, 2, 3, 0xFF, 0x80, 0x7F]);
+        b
+    }
+
+    #[test]
+    fn weights_come_from_the_file_and_short_files_are_refused() {
+        let path = std::env::temp_dir().join(format!("armiger-pidx-{}", std::process::id()));
+        let open = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            PotionTable::load(path.to_str().unwrap())
+        };
+        let good = table();
+        for cut in [0, 7, 47, 100, good.len() - 1] {
+            assert!(open(&good[..cut]).is_err(), "{cut} bytes");
+            std::fs::remove_file(&path).unwrap();
+        }
+        let t = open(&good).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((t.weights(0), t.weights(1)), (&[1i8, 2, 3][..], &[-1i8, -128, 127][..]));
+        assert_eq!(t.scales, [0.5, 2.0]);
     }
 }

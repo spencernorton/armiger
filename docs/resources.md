@@ -10,9 +10,9 @@ The rest is cached files, which the kernel can drop.
 | --- | ---: | ---: |
 | Image | 1.9 GB | 599 MB |
 | Ready after | 2.8 s | 1.3 s |
-| Own memory after start-up | 372 MiB | 89 MiB |
-| Own memory after 18,000 requests | 369 MiB | 92 MiB |
-| Highest total, cached files included | 512 MiB (the limit) | 200 MiB |
+| Own memory after start-up | 372 MiB | 76 MiB |
+| Own memory after 18,000 requests | 369 MiB | 79 MiB |
+| Highest total, cached files included | 512 MiB (the limit) | 235 MiB |
 | Typical request, two clients at once | 89 ms | 4.6 ms |
 
 ## Armiger Ultra v5.0.0 (Foundry Gen-5) Resource Envelope

@@ -248,7 +248,13 @@ def bitmagnet(image, evidence):
         _, api = classify(stack, "bitmagnet")
         expected = {f"{i:040x}" for i in range(1, 351)} - {f"{i:040x}" for i in (325, 340)}
         def complete():
-            state = rows(url)
+            try:
+                state = rows(url)
+            except AssertionError as error:
+                # Bitmagnet's search fails like this when Armiger deletes an unsafe row while the search runs.
+                if "failed to hydrateHasOne" not in str(error):
+                    raise
+                return None
             return state if all("armiger-movie" in state.get(h, []) for h in expected) else None
         drained = eventually(complete, "all 350 burst records processed across 100-item polls", timeout=150)
         assert all(f"{i:040x}" not in drained for i in (325, 340)), "Unsafe fixture rows must be deleted"
