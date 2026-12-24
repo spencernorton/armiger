@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 import armiger
 from armiger import artifacts
 from armiger._r12_features_base import _episode_keys_from_text
 from armiger.foundry import CAT11, FOUNDRY_VERSION, ArmigerFoundryGen4Runtime, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
+from armiger.foundry.runtime_gen4 import _as_trained
 
 
 def test_foundry_v500_version_and_manifest():
@@ -184,3 +188,29 @@ def test_frame_size_is_not_a_year():
     assert "year" not in parse_release_metadata("[Group] Example Show - 04 (1920x1080 AAC).mkv")
     for name in ("Example.Race.2024x83.1080p", "Example.Race.2024x124.1080p", "Example Film 2024 [1920x1080]"):
         assert parse_release_metadata(name)["year"] == 2024
+
+
+def test_safety_judges_the_full_row_of_a_single_file_torrent():
+    """The networks read such a torrent without its file; every part of the safety verdict must still use it."""
+    seen = []
+
+    class Runtime:
+        gen45_mode = False
+        rust = SimpleNamespace(featurize_batch=lambda rows: {"potion_core": np.array([[len(r["files"])] for r in rows], np.float32)})
+
+        def _core_networks(self, rows):
+            seen.append(rows)
+            category = np.array([0 if r["name"] == "film.mkv" else 9 for r in rows])
+            return (None,) * 3 + (np.array([[1.0, 0.0]] * len(rows)),) + (None,) * 3 + (category, None)
+
+        def _run_safety_batch(self, rows, potion_core, is_cws):
+            assert potion_core[:, 0].tolist() == [len(r["files"]) for r in rows]
+            return [{"is_safety_blocked": r["name"] != "safe.mkv" and not clean} for r, clean in zip(rows, is_cws)]
+
+    raw = [{"name": n, "files": [{"path": n}]} for n in ("film.mkv", "other.mkv", "safe.mkv")] + [{"name": "pack", "files": []}]
+    networks_saw = [_as_trained(r) for r in raw]
+    verdicts = ArmigerFoundryGen4Runtime._inspect_full_rows(
+        Runtime(), raw, networks_saw, np.zeros((4, 1), np.float32), [False, True, False, True], lambda i, category, junk: category == 0 and junk == 0
+    )
+    assert [v["is_safety_blocked"] for v in verdicts] == [False, True, False, False]
+    assert seen == [raw[:2]]

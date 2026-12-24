@@ -539,12 +539,8 @@ class ArmigerFoundryGen4Runtime:
             return 0.0
         return float(np.max(self._s_rider.run(None, {"X": np.asarray(feats, dtype=np.float32)})[0]))
 
-    def _predict_chunk(
-        self, rows: Sequence[dict[str, Any]], *, include_full_heads: bool = False, chunk_offset: int = 0
-    ) -> tuple[list[dict[str, Any]], list[Any], np.ndarray]:
-        n = len(rows)
-        # `raw_rows` is what arrived: payload policy, safety rules and titles read it. The networks read `rows`.
-        raw_rows, rows = rows, [_as_trained(r) for r in rows]
+    def _core_networks(self, rows: Sequence[dict[str, Any]]) -> tuple[Any, ...]:
+        """Features and Tier-0/Tier-1 logits, then the uncalibrated category index and the rows Tier-1 decided."""
         if self.gen45_mode and getattr(self.rust, "_has_v45", False):
             rf = self.rust.featurize_batch_v45(rows)
         else:
@@ -615,6 +611,43 @@ class ArmigerFoundryGen4Runtime:
             j_log[hard_idx] = jd
             a_log[hard_idx] = ad
             ad_log[hard_idx] = add
+        return rf, lex_core, c_log, j_log, a_log, ad_log, h0, raw_neural_cat_idxs, hard_mask
+
+    def _inspect_full_rows(
+        self,
+        raw_rows: Sequence[dict[str, Any]],
+        rows: Sequence[dict[str, Any]],
+        potion_core: np.ndarray,
+        is_cws: list[bool],
+        is_clean_creative: Callable[[int, int, int], bool],
+    ) -> list[dict[str, Any]]:
+        """Safety verdicts for the rows as they arrived, also where the networks read one without its single file."""
+        folded = [i for i in range(len(rows)) if rows[i] is not raw_rows[i]]
+        if not folded:
+            return self._run_safety_batch(raw_rows, potion_core, is_cws)
+        feat = self.rust.featurize_batch_v45 if self.gen45_mode and getattr(self.rust, "_has_v45", False) else self.rust.featurize_batch
+        potion_core = potion_core.copy()
+        potion_core[folded] = feat([raw_rows[i] for i in folded])["potion_core"]
+        for i in folded:
+            is_cws[i] = False
+        verdicts = self._run_safety_batch(raw_rows, potion_core, is_cws)
+        # The clean-work grace only ever lifts a block, so only these few rows need it, and it must come from the full row too.
+        strict = [i for i in folded if verdicts[i]["is_safety_blocked"]]
+        if strict:
+            full = [raw_rows[i] for i in strict]
+            core = self._core_networks(full)
+            cws = [is_clean_creative(i, int(c), int(j)) for i, c, j in zip(strict, core[7], np.argmax(core[3], axis=1))]
+            for i, verdict in zip(strict, self._run_safety_batch(full, potion_core[strict], cws)):
+                verdicts[i] = verdict
+        return verdicts
+
+    def _predict_chunk(
+        self, rows: Sequence[dict[str, Any]], *, include_full_heads: bool = False, chunk_offset: int = 0
+    ) -> tuple[list[dict[str, Any]], list[Any], np.ndarray]:
+        n = len(rows)
+        # `raw_rows` is what arrived: payload policy, safety rules and titles read it. The networks read `rows`.
+        raw_rows, rows = rows, [_as_trained(r) for r in rows]
+        rf, lex_core, c_log, j_log, a_log, ad_log, h0, raw_neural_cat_idxs, hard_mask = self._core_networks(rows)
 
         # Calibrated live-prior Core & Anime logits (exact Bayes prior alignment + sparse lexical residual)
         c_cal = c_log / self.cat_temp + self.cat_prior_bias
@@ -718,19 +751,14 @@ class ArmigerFoundryGen4Runtime:
         ]
         # Fail-closed safety: clean creative-work grace uses strictly uncalibrated raw neural category
         # so core prior-calibration scalars can NEVER weaken Safety Tier-2 quarantine or bypass safety_digest!
-        is_cws = [
-            (CAT11[int(raw_neural_cat_idxs[i])] in ("movie", "tv_show", "music", "ebook", "audiobook", "comic"))
-            and not (bool(p2_list[i]["is_policy2"]) or int(jnk_idxs[i]) == 1)
-            for i in range(n)
-        ]
+        def is_clean_creative(i: int, cat_idx: int, jnk_idx: int) -> bool:
+            return CAT11[cat_idx] in ("movie", "tv_show", "music", "ebook", "audiobook", "comic") and not (
+                bool(p2_list[i]["is_policy2"]) or jnk_idx == 1
+            )
+
+        is_cws = [is_clean_creative(i, int(raw_neural_cat_idxs[i]), int(jnk_idxs[i])) for i in range(n)]
         # Fail-closed batched Safety Plane-0 + Tier-2 v6 inspection (1 ONNX call per chunk!)
-        pot_safety = rf["potion_core"]
-        folded = [i for i in range(n) if rows[i] is not raw_rows[i]]
-        if folded:  # safety keeps reading the full row, file path included
-            feat = self.rust.featurize_batch_v45 if self.gen45_mode and getattr(self.rust, "_has_v45", False) else self.rust.featurize_batch
-            pot_safety = pot_safety.copy()
-            pot_safety[folded] = feat([raw_rows[i] for i in folded])["potion_core"]
-        saf_list = self._run_safety_batch(raw_rows, pot_safety, is_cws)
+        saf_list = self._inspect_full_rows(raw_rows, rows, rf["potion_core"], is_cws, is_clean_creative)
 
         results: list[dict[str, Any]] = []
         surfaces = []

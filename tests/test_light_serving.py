@@ -146,9 +146,16 @@ def test_serving_never_imports_torch() -> None:
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip() == "False"
 
 
+def _need_rust_core() -> None:
+    library = os.environ.get("ARMIGER_CORE_RS_LIB", "")
+    if not library or not os.path.isfile(library):
+        pytest.skip("ARMIGER_CORE_RS_LIB not compiled in this environment")
+
+
 def test_foundry_skips_catalog_and_legacy_session(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     from armiger import ArmigerUltraPipeline
 
+    _need_rust_core()
     monkeypatch.setenv("ARMIGER_ENGINE", "foundry")
     monkeypatch.delenv("ARMIGER_DISABLE_GEN4", raising=False)
     pipe = ArmigerUltraPipeline.from_directory(
