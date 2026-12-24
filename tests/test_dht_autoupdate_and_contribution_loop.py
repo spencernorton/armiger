@@ -426,6 +426,21 @@ class TestDHTAutoUpdateAndContributionLoop(unittest.TestCase):
                 self.assertEqual(pipeline.active_seq, 3)
                 self.assertEqual(pipeline.model_source, "baked_image")
                 self.assertEqual(pipeline.dht_state_fingerprint(), fp_initial)
+
+                # 6. An adapter file that cannot be read at seq=8 -> rejected, the running adapter stays
+                pipeline.swarm_adapter._active = True
+                harness.publish_bundle({**_make_model_files(8), "swarm_adapter.pt": b"not an adapter"}, seq=8)
+                res_bad_adapter = pipeline.check_and_apply_dht_release_update(
+                    release_pubkey_hex=harness.pubkey_hex,
+                    salt=b"armiger:weights:ultra",
+                    dht_nodes=[("127.0.0.1", dht_port)],
+                    allow_webseed_fallback=False,
+                    timeout=1.5,
+                )
+                self.assertFalse(res_bad_adapter["updated"])
+                self.assertIn("candidate_swarm_adapter_unreadable", res_bad_adapter["reason"])
+                self.assertEqual(pipeline.active_seq, 3)
+                self.assertTrue(pipeline.swarm_adapter._active)
             finally:
                 pipeline.close()
         finally:

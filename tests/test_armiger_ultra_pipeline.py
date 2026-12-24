@@ -540,16 +540,16 @@ def test_standalone_armiger_onnx_featurizer_and_parity() -> None:
     assert abs(r_i8["p_junk"] - r_fp["p_junk"]) < 0.01
 
 
-def test_swarm_residual_adapter_pytorch_forward_pass() -> None:
-    """Verify `SwarmResidualAdapter` executes real PyTorch `way2_encoders` and `junk_encoder` layers from `swarm_adapter.pt`."""
+def test_swarm_residual_adapter_numpy_forward_pass() -> None:
+    """Verify `SwarmResidualAdapter` executes the trained NumPy layers from `swarm_adapter.pt`."""
     from armiger.swarm_survival import SwarmResidualAdapter
 
     from armiger.artifacts import model_directory
     here = model_directory()
     adapter = SwarmResidualAdapter.from_pretrained(here / "swarm_adapter.pt")
     assert len(adapter.state) in (48, 54)
-    assert hasattr(adapter, "way2_encoders")
-    assert hasattr(adapter, "junk_encoder")
+    assert adapter._active
+    assert all(isinstance(value, np.ndarray) for value in adapter.state.values())
 
     res_warm = adapter.evaluate_swarm(
         title="Sintel.2010.2160p.WEB-DL.x265",

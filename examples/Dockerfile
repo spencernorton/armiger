@@ -8,8 +8,7 @@ WORKDIR /app
 COPY --from=rust-builder --chmod=0755 /build/armiger_core_rs/target/release/libarmiger_core_rs.so /usr/local/lib/libarmiger_core_rs.so
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
-RUN python -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-    && python -m pip install --no-cache-dir ".[ultra]" \
+RUN python -m pip install --no-cache-dir . \
     && useradd --create-home --uid 10001 armiger
 # Immutable connector source. Model downloads contain data only.
 ADD --chmod=0444 --checksum=sha256:5798537d28c1644bcaa5d3f77dbc4ebdd7e9191d2dc4ad6c585bb7bb7e2d04fb https://raw.githubusercontent.com/spencernorton/Armiger-Connectors/99dcc59b8e733b4063bf09f61bcb80b73e802bd1/bitmagnet/bitmagnet_connector.py /opt/connectors/bitmagnet/bitmagnet_connector.py

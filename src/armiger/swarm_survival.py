@@ -9,18 +9,16 @@ Category Invariance:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import io
 import math
 import pathlib
+import pickle
+import sys
 from typing import Any
+import zipfile
 
-try:
-    import torch
-    import torch.nn as nn
-    import torch.nn.functional as TF
-except ImportError:  # pragma: no cover
-    torch = None  # type: ignore[assignment]
-    nn = None  # type: ignore[assignment]
-    TF = None  # type: ignore[assignment]
+import numpy as np
 
 from .swarm_priors import (
     compute_swarm_viability,
@@ -37,17 +35,134 @@ DEFAULT_OUT_DIMS: dict[str, int] = {
 }
 
 MAX_ADAPTER_WEIGHT_ABS: float = 5.0
+_MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
+_MAX_PICKLE_BYTES = 256 * 1024
+_MAX_STORAGE_BYTES = 4 * 1024 * 1024
+_MAX_TENSORS = 64
+_MAX_ELEMENTS = _MAX_STORAGE_BYTES // 4  # all tensors together
 
 
-def _flatten_numeric_iterable(obj: Any) -> list[float]:
-    if isinstance(obj, (int, float)) and not isinstance(obj, bool):
-        return [float(obj)]
-    if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes, dict)):
-        out: list[float] = []
-        for item in obj:
-            out.extend(_flatten_numeric_iterable(item))
-        return out
-    return [float(obj)]
+class _FloatStorage:
+    pass
+
+
+class _StorageRef:
+    def __init__(self, key: str, numel: int) -> None:
+        self.key = key
+        self.numel = numel
+
+
+class _TensorRef:
+    def __init__(self, storage: _StorageRef, offset: int, shape: tuple[int, ...]) -> None:
+        self.storage = storage
+        self.offset = offset
+        self.shape = shape
+
+
+def _rebuild_tensor_v2(
+    storage: _StorageRef,
+    storage_offset: int,
+    size: tuple[int, ...],
+    stride: tuple[int, ...],
+    requires_grad: bool = False,
+    backward_hooks: Any = None,
+) -> _TensorRef:
+    if not isinstance(storage, _StorageRef):
+        raise ValueError("adapter tensor does not reference float32 storage")
+    if isinstance(storage_offset, bool) or not isinstance(storage_offset, int) or storage_offset < 0:
+        raise ValueError("invalid adapter storage offset")
+    if not isinstance(size, tuple) or not isinstance(stride, tuple) or len(size) != len(stride) or len(size) > 4:
+        raise ValueError("invalid adapter tensor dimensions")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in size + stride):
+        raise ValueError("invalid adapter tensor shape or stride")
+    expected_stride = []
+    running = 1
+    for dimension in reversed(size):
+        expected_stride.append(running)
+        running *= max(1, dimension)
+    if tuple(reversed(expected_stride)) != stride:
+        raise ValueError("adapter tensors must be contiguous")
+    numel = math.prod(size)
+    if numel > _MAX_ELEMENTS or storage_offset + numel > storage.numel:
+        raise ValueError("adapter tensor exceeds storage bounds")
+    return _TensorRef(storage, storage_offset, tuple(size))
+
+
+class _AdapterUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        allowed = {
+            ("collections", "OrderedDict"): OrderedDict,
+            ("torch", "FloatStorage"): _FloatStorage,
+            ("torch._utils", "_rebuild_tensor_v2"): _rebuild_tensor_v2,
+        }
+        try:
+            return allowed[(module, name)]
+        except KeyError:
+            raise pickle.UnpicklingError(f"forbidden adapter pickle global: {module}.{name}") from None
+
+    def persistent_load(self, pid: Any) -> _StorageRef:
+        if not isinstance(pid, tuple) or len(pid) != 5 or pid[0] != "storage" or pid[1] is not _FloatStorage:
+            raise pickle.UnpicklingError("invalid adapter storage reference")
+        _, _, key, location, numel = pid
+        if (
+            not isinstance(key, str)
+            or not key.isdigit()
+            or not isinstance(location, str)  # "cpu", "cuda:0", …: the stored bytes are the same
+            or isinstance(numel, bool)
+            or not isinstance(numel, int)
+            or numel < 0
+            or numel * 4 > _MAX_STORAGE_BYTES
+        ):
+            raise pickle.UnpicklingError("invalid adapter storage metadata")
+        return _StorageRef(key, numel)
+
+
+def _read_bounded(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    with archive.open(name) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"adapter archive member too large: {name}")
+    return data
+
+
+def _load_adapter_state(path: pathlib.Path) -> dict[str, np.ndarray]:
+    if path.stat().st_size > _MAX_ARCHIVE_BYTES:
+        raise ValueError("adapter archive too large")
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if len(infos) > _MAX_TENSORS + 16 or sum(info.file_size for info in infos) > _MAX_ARCHIVE_BYTES:
+            raise ValueError("adapter archive contents too large")
+        pickle_names = [info.filename for info in infos if info.filename.endswith("/data.pkl")]
+        if len(pickle_names) != 1:
+            raise ValueError("adapter archive must contain one data.pkl")
+        payload = _AdapterUnpickler(
+            io.BytesIO(_read_bounded(archive, pickle_names[0], _MAX_PICKLE_BYTES))
+        ).load()
+        state = payload.get("adapter", payload) if isinstance(payload, dict) else payload
+        if not isinstance(state, dict) or not state or len(state) > _MAX_TENSORS:
+            raise ValueError("adapter state must be a non-empty bounded dictionary")
+        prefix = pickle_names[0].rsplit("/", 1)[0]
+        if not all(isinstance(name, str) and isinstance(tensor, _TensorRef) for name, tensor in state.items()):
+            raise ValueError("adapter state contains a non-tensor value")
+        if sum(math.prod(tensor.shape) for tensor in state.values()) > _MAX_ELEMENTS:
+            raise ValueError("adapter tensors too large")
+        loaded: dict[str, np.ndarray] = {}
+        for name, tensor in state.items():
+            storage_name = f"{prefix}/data/{tensor.storage.key}"
+            raw = _read_bounded(archive, storage_name, _MAX_STORAGE_BYTES)
+            if len(raw) != tensor.storage.numel * 4:
+                raise ValueError("adapter storage size mismatch")
+            storage = np.frombuffer(raw, dtype="<f4")
+            numel = math.prod(tensor.shape)
+            values = storage[tensor.offset:tensor.offset + numel].reshape(tensor.shape)
+            loaded[name] = values.astype(np.float32, copy=True)
+        return loaded
+
+
+def _as_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value, dtype=np.float32)
 
 
 def validate_adapter_weights(
@@ -58,29 +173,17 @@ def validate_adapter_weights(
     """Validate that all SwarmResidualAdapter tensors are finite and bounded within |w| <= max_abs."""
     if not adapter_state_dict or not isinstance(adapter_state_dict, dict):
         return
-    for k, v in adapter_state_dict.items():
-        if torch is not None and isinstance(v, torch.Tensor):
-            if not bool(torch.isfinite(v).all()):
-                raise ValueError(f"swarm_adapter_nonfinite_weight_rejected:{k}")
-            w_max = float(v.detach().abs().max().item()) if v.numel() > 0 else 0.0
-            if w_max > float(max_abs):
-                raise ValueError(f"swarm_adapter_extreme_weight_rejected:{k}:max_abs={w_max:.4f}>{max_abs}")
-        elif hasattr(v, "__iter__") and not isinstance(v, (str, bytes, dict)):
-            vals = _flatten_numeric_iterable(v)
-            if any(not math.isfinite(x) for x in vals):
-                raise ValueError(f"swarm_adapter_nonfinite_weight_rejected:{k}")
-            w_max = max((abs(x) for x in vals), default=0.0)
-            if w_max > float(max_abs):
-                raise ValueError(f"swarm_adapter_extreme_weight_rejected:{k}:max_abs={w_max:.4f}>{max_abs}")
+    for key, value in adapter_state_dict.items():
+        array = _as_numpy(value)
+        if not np.isfinite(array).all():
+            raise ValueError(f"swarm_adapter_nonfinite_weight_rejected:{key}")
+        w_max = float(np.abs(array).max()) if array.size else 0.0
+        if w_max > float(max_abs):
+            raise ValueError(f"swarm_adapter_extreme_weight_rejected:{key}:max_abs={w_max:.4f}>{max_abs}")
 
 
-class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ignore[misc]
-    """Cold-Exact, Uncertainty-Gated, Causally-Separated Residual Adapter (`swarm_adapter.pt`).
-
-    Executes the trained 2-layer GELU/LayerNorm residual encoders (`way2_encoders`, `junk_encoder`),
-    408-D content gates (`content_gates`, `junk_gate`), and learned validation `head_scales`
-    directly from `swarm_adapter.pt`.
-    """
+class SwarmResidualAdapter:
+    """NumPy inference for the trained residual encoders and content gates."""
 
     def __init__(
         self,
@@ -92,9 +195,11 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
         d_way3: int = 10,
         hidden: int = 64,
     ) -> None:
-        if nn is not None:
-            super().__init__()
-        validate_adapter_weights(adapter_state_dict)
+        state = {
+            str(key): _as_numpy(value).astype(np.float32, copy=True)
+            for key, value in (adapter_state_dict or {}).items()
+        }
+        validate_adapter_weights(state)
         self.out_dims = dict(out_dims or DEFAULT_OUT_DIMS)
         self.content_heads = tuple(self.out_dims.keys())
         self.d_pooled = d_pooled
@@ -102,40 +207,19 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
         self.d_way2 = d_way2
         self.d_way3 = d_way3
         self.hidden = hidden
-        self.state = adapter_state_dict or {}
+        self.state = state
+        self._refresh_active()
 
-        if nn is not None and torch is not None:
-            self.way2_encoders = nn.ModuleDict()
-            self.content_gates = nn.ModuleDict()
-            self.head_scales = nn.ParameterDict()
-            for h, c_out in self.out_dims.items():
-                self.way2_encoders[h] = nn.Sequential(
-                    nn.Linear(d_way2 + d_side21 + c_out, hidden),
-                    nn.LayerNorm(hidden),
-                    nn.GELU(),
-                    nn.Dropout(0.20),
-                    nn.Linear(hidden, c_out, bias=False),
-                )
-                self.content_gates[h] = nn.Linear(d_pooled + d_side21, c_out)
-                self.head_scales[h] = nn.Parameter(torch.ones(1))
-                nn.init.zeros_(self.way2_encoders[h][-1].weight)
-                nn.init.constant_(self.content_gates[h].bias, -2.0)
-
-            self.junk_encoder = nn.Sequential(
-                nn.Linear(d_way2 + d_way3 + d_side21 + 2, hidden),
-                nn.LayerNorm(hidden),
-                nn.GELU(),
-                nn.Dropout(0.20),
-                nn.Linear(hidden, 2, bias=False),
-            )
-            self.junk_gate = nn.Linear(d_pooled + d_side21, 2)
-            self.head_scales["junk"] = nn.Parameter(torch.ones(1))
-            nn.init.zeros_(self.junk_encoder[-1].weight)
-            nn.init.constant_(self.junk_gate.bias, -2.0)
-
-            if self.state:
-                self.load_state_dict(self.state, strict=False)
-            self.eval()
+    def _refresh_active(self) -> None:
+        required = {
+            "junk_encoder.0.weight", "junk_encoder.0.bias", "junk_encoder.1.weight",
+            "junk_encoder.1.bias", "junk_encoder.4.weight", "junk_gate.weight",
+            "junk_gate.bias", "head_scales.junk",
+        }
+        self._active = required.issubset(self.state)
+        parts = ("way2_encoders.{}.0.weight", "way2_encoders.{}.0.bias", "way2_encoders.{}.1.weight", "way2_encoders.{}.1.bias",
+                 "way2_encoders.{}.4.weight", "content_gates.{}.weight", "content_gates.{}.bias", "head_scales.{}")
+        self._active_heads = frozenset(h for h in self.content_heads if all(part.format(h) in self.state for part in parts))
 
     @classmethod
     def from_pretrained(
@@ -148,79 +232,210 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
             from .artifacts import model_directory
             path = model_directory() / "swarm_adapter.pt"
         p = pathlib.Path(path)
-        if torch is None or not p.exists():
+        if not p.exists():
             return cls({})
-        map_loc = device if device else "cpu"
         try:
-            payload = torch.load(p, map_location=map_loc, weights_only=True)
+            adapter_sd = _load_adapter_state(p)
         except Exception:
-            return cls({})
-        adapter_sd = payload.get("adapter", payload) if isinstance(payload, dict) else payload
-        if not isinstance(adapter_sd, dict):
             return cls({})
         d_side21 = 24
         d_pooled = 384
-        if "junk_encoder.0.weight" in adapter_sd and hasattr(adapter_sd["junk_encoder.0.weight"], "shape"):
+        if "junk_encoder.0.weight" in adapter_sd:
             in_j = int(adapter_sd["junk_encoder.0.weight"].shape[1])
             if in_j > 26:
                 d_side21 = in_j - 26
-        if "junk_gate.weight" in adapter_sd and hasattr(adapter_sd["junk_gate.weight"], "shape"):
+        if "junk_gate.weight" in adapter_sd:
             in_g = int(adapter_sd["junk_gate.weight"].shape[1])
             if in_g > d_side21:
                 d_pooled = in_g - d_side21
-        inst = cls(adapter_sd, d_pooled=d_pooled, d_side21=d_side21)
-        if nn is not None and device:
-            inst = inst.to(device)
-        return inst
+        return cls(adapter_sd, d_pooled=d_pooled, d_side21=d_side21)
+
+    def eval(self) -> "SwarmResidualAdapter":
+        return self
+
+    def state_dict(self) -> dict[str, Any]:
+        state = {key: value for key, value in self.state.items() if not key.startswith("viability_encoder.")}
+        torch = sys.modules.get("torch")  # training code gets tensors; serving never loads PyTorch for this
+        return {key: value.copy() if torch is None else torch.from_numpy(value.copy()) for key, value in state.items()}
+
+    def load_state_dict(self, state: dict[str, Any], strict: bool = True) -> None:
+        arrays = {str(key): _as_numpy(value).astype(np.float32, copy=True) for key, value in state.items()}
+        validate_adapter_weights(arrays, max_abs=math.inf)  # an accepted update may exceed the limit for new files
+        current = self.state_dict()
+        if strict and set(arrays) != set(current):
+            raise ValueError("adapter state keys do not match")
+        for key, value in arrays.items():
+            if key in self.state and self.state[key].shape != value.shape:
+                raise ValueError(f"adapter state shape mismatch: {key}")
+        self.state.update(arrays)
+        self._refresh_active()
+
+    def _as_torch(self) -> Any:
+        import torch
+        import torch.nn as nn
+        import torch.nn.functional as TF
+
+        outer = self
+
+        class TorchAdapter(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.out_dims = dict(outer.out_dims)
+                self.content_heads = tuple(self.out_dims)
+                self.d_pooled = outer.d_pooled
+                self.d_side21 = outer.d_side21
+                self.d_way2 = outer.d_way2
+                self.d_way3 = outer.d_way3
+                self.hidden = outer.hidden
+                self.way2_encoders = nn.ModuleDict()
+                self.content_gates = nn.ModuleDict()
+                self.head_scales = nn.ParameterDict()
+                for head, c_out in self.out_dims.items():
+                    self.way2_encoders[head] = nn.Sequential(
+                        nn.Linear(self.d_way2 + self.d_side21 + c_out, self.hidden),
+                        nn.LayerNorm(self.hidden), nn.GELU(), nn.Dropout(0.20),
+                        nn.Linear(self.hidden, c_out, bias=False),
+                    )
+                    self.content_gates[head] = nn.Linear(self.d_pooled + self.d_side21, c_out)
+                    self.head_scales[head] = nn.Parameter(torch.ones(1))
+                    nn.init.zeros_(self.way2_encoders[head][-1].weight)
+                    nn.init.constant_(self.content_gates[head].bias, -2.0)
+                self.junk_encoder = nn.Sequential(
+                    nn.Linear(self.d_way2 + self.d_way3 + self.d_side21 + 2, self.hidden),
+                    nn.LayerNorm(self.hidden), nn.GELU(), nn.Dropout(0.20),
+                    nn.Linear(self.hidden, 2, bias=False),
+                )
+                self.junk_gate = nn.Linear(self.d_pooled + self.d_side21, 2)
+                self.head_scales["junk"] = nn.Parameter(torch.ones(1))
+                nn.init.zeros_(self.junk_encoder[-1].weight)
+                nn.init.constant_(self.junk_gate.bias, -2.0)
+                if outer.state:
+                    state = {
+                        key: torch.from_numpy(value.copy())
+                        for key, value in outer.state.items()
+                        if not key.startswith("viability_encoder.")
+                    }
+                    self.load_state_dict(state, strict=True)
+                self.eval()
+
+            def forward(self, pooled: Any, side21: Any, z_base: dict[str, Any], s_way2: Any, s_way3: Any) -> dict[str, Any]:
+                out = dict(z_base)
+                ctx = torch.cat([pooled, side21], dim=-1)
+                has_w2 = (s_way2.abs().sum(dim=-1, keepdim=True) > 1e-6).to(pooled.dtype)
+                for head in self.content_heads:
+                    if head in out:
+                        zb_h = out[head]
+                        pb_h = TF.softmax(zb_h.detach(), dim=-1)
+                        unc_h = (1.0 - pb_h.max(dim=-1, keepdim=True).values).clamp(min=0.02, max=1.0)
+                        in_w2 = torch.cat([s_way2, side21, pb_h], dim=-1)
+                        gate = torch.sigmoid(self.content_gates[head](ctx))
+                        delta = self.way2_encoders[head](in_w2)
+                        scale = self.head_scales[head].clamp(min=0.0, max=2.0)
+                        out[head] = zb_h + scale * has_w2 * unc_h * gate * delta
+                if "junk" in out:
+                    zb_j = out["junk"]
+                    pb_j = TF.softmax(zb_j.detach(), dim=-1)
+                    unc_j = (1.0 - pb_j.max(dim=-1, keepdim=True).values).clamp(min=0.02, max=1.0)
+                    has_w23 = ((s_way2.abs().sum(dim=-1, keepdim=True) + s_way3.abs().sum(dim=-1, keepdim=True)) > 1e-6).to(pooled.dtype)
+                    in_junk = torch.cat([s_way2, s_way3, side21, pb_j], dim=-1)
+                    j_gate = torch.sigmoid(self.junk_gate(ctx))
+                    j_delta = self.junk_encoder(in_junk)
+                    scale_j = self.head_scales["junk"].clamp(min=0.0, max=2.0)
+                    severe_trap = (
+                        2.2 * s_way3[:, 0] + 2.0 * s_way3[:, 2] + 2.5 * s_way3[:, 4]
+                        + 1.6 * (s_way3[:, 3] * s_way3[:, 5]) + 1.4 * (s_way3[:, 0] * s_way3[:, 8])
+                    )
+                    trap_active = (severe_trap >= 1.95).to(pooled.dtype)
+                    base_clean_margin = (zb_j[:, 0] - zb_j[:, 1]).detach().clamp(min=0.0)
+                    override_mag = (0.5 * base_clean_margin + severe_trap) * trap_active
+                    trap_shift = torch.stack([-override_mag, override_mag], dim=-1)
+                    out["junk"] = zb_j + has_w23 * (scale_j * unc_j * j_gate * j_delta + trap_shift)
+                return out
+
+        return TorchAdapter()
+
+    @staticmethod
+    def _softmax(value: np.ndarray) -> np.ndarray:
+        shifted = value - np.max(value, axis=-1, keepdims=True)
+        exp = np.exp(shifted).astype(np.float32)
+        return (exp / np.sum(exp, axis=-1, keepdims=True, dtype=np.float32)).astype(np.float32)
+
+    @staticmethod
+    def _gelu(value: np.ndarray) -> np.ndarray:
+        erf = np.fromiter(
+            (math.erf(float(item) / math.sqrt(2.0)) for item in value.ravel()),
+            dtype=np.float32,
+            count=value.size,
+        ).reshape(value.shape)
+        return (np.float32(0.5) * value * (np.float32(1.0) + erf)).astype(np.float32)
+
+    def _linear(self, value: np.ndarray, prefix: str) -> np.ndarray:
+        result = value @ self.state[f"{prefix}.weight"].T
+        bias = self.state.get(f"{prefix}.bias")
+        if bias is not None:
+            result = result + bias
+        return result.astype(np.float32)
+
+    def _encoder(self, value: np.ndarray, prefix: str) -> np.ndarray:
+        hidden = self._linear(value, f"{prefix}.0")
+        mean = np.mean(hidden, axis=-1, keepdims=True, dtype=np.float32)
+        variance = np.mean(np.square(hidden - mean), axis=-1, keepdims=True, dtype=np.float32)
+        hidden = (hidden - mean) / np.sqrt(variance + np.float32(1e-5))
+        hidden = hidden * self.state[f"{prefix}.1.weight"] + self.state[f"{prefix}.1.bias"]
+        return self._linear(self._gelu(hidden.astype(np.float32)), f"{prefix}.4")
 
     def forward(
         self,
-        pooled: "torch.Tensor",
-        side21: "torch.Tensor",
-        z_base: dict[str, "torch.Tensor"],
-        s_way2: "torch.Tensor",
-        s_way3: "torch.Tensor",
-    ) -> dict[str, "torch.Tensor"]:
-        """Execute the trained PyTorch residual adapter forward pass across all heads."""
-        out = {k: v for k, v in z_base.items()}
-        ctx = torch.cat([pooled, side21], dim=-1)
-
-        has_w2 = (s_way2.abs().sum(dim=-1, keepdim=True) > 1e-6).to(pooled.dtype)
-        for h in self.content_heads:
-            if h in out:
-                zb_h = out[h]
-                pb_h = TF.softmax(zb_h.detach(), dim=-1)
-                unc_h = (1.0 - pb_h.max(dim=-1, keepdim=True).values).clamp(min=0.02, max=1.0)
-                in_w2 = torch.cat([s_way2, side21, pb_h], dim=-1)
-                gate = torch.sigmoid(self.content_gates[h](ctx))
-                delta = self.way2_encoders[h](in_w2)
-                scale = self.head_scales[h].clamp(min=0.0, max=2.0)
-                out[h] = zb_h + scale * has_w2 * unc_h * gate * delta
+        pooled: Any,
+        side21: Any,
+        z_base: dict[str, Any],
+        s_way2: Any,
+        s_way3: Any,
+    ) -> dict[str, np.ndarray]:
+        """Execute the trained residual adapter across all supplied heads."""
+        pooled = _as_numpy(pooled)
+        side21 = _as_numpy(side21)
+        s_way2 = _as_numpy(s_way2)
+        s_way3 = _as_numpy(s_way3)
+        out = {key: _as_numpy(value) for key, value in z_base.items()}
+        ctx = np.concatenate([pooled, side21], axis=-1)
+        has_w2 = (np.sum(np.abs(s_way2), axis=-1, keepdims=True, dtype=np.float32) > 1e-6).astype(pooled.dtype)
+        for head in self.content_heads:
+            if head in out and head in self._active_heads:
+                zb_h = out[head]
+                pb_h = self._softmax(zb_h)
+                unc_h = np.clip(1.0 - np.max(pb_h, axis=-1, keepdims=True), 0.02, 1.0)
+                in_w2 = np.concatenate([s_way2, side21, pb_h], axis=-1)
+                gate = 1.0 / (1.0 + np.exp(-self._linear(ctx, f"content_gates.{head}")))
+                delta = self._encoder(in_w2, f"way2_encoders.{head}")
+                scale = np.clip(self.state[f"head_scales.{head}"], 0.0, 2.0)
+                out[head] = zb_h + scale * has_w2 * unc_h * gate * delta
 
         if "junk" in out:
             zb_j = out["junk"]
-            pb_j = TF.softmax(zb_j.detach(), dim=-1)
-            unc_j = (1.0 - pb_j.max(dim=-1, keepdim=True).values).clamp(min=0.02, max=1.0)
-            has_w23 = ((s_way2.abs().sum(dim=-1, keepdim=True) + s_way3.abs().sum(dim=-1, keepdim=True)) > 1e-6).to(pooled.dtype)
-            in_junk = torch.cat([s_way2, s_way3, side21, pb_j], dim=-1)
-            j_gate = torch.sigmoid(self.junk_gate(ctx))
-            j_delta = self.junk_encoder(in_junk)
-            scale_j = self.head_scales["junk"].clamp(min=0.0, max=2.0)
-
+            pb_j = self._softmax(zb_j)
+            unc_j = np.clip(1.0 - np.max(pb_j, axis=-1, keepdims=True), 0.02, 1.0)
+            has_w23 = (
+                (np.sum(np.abs(s_way2), axis=-1, keepdims=True, dtype=np.float32)
+                 + np.sum(np.abs(s_way3), axis=-1, keepdims=True, dtype=np.float32)) > 1e-6
+            ).astype(pooled.dtype)
+            if self._active:
+                in_junk = np.concatenate([s_way2, s_way3, side21, pb_j], axis=-1)
+                j_gate = 1.0 / (1.0 + np.exp(-self._linear(ctx, "junk_gate")))
+                j_delta = self._encoder(in_junk, "junk_encoder")
+                scale_j = np.clip(self.state["head_scales.junk"], 0.0, 2.0)
+                learned = scale_j * unc_j * j_gate * j_delta
+            else:
+                learned = np.zeros_like(zb_j)
             severe_trap = (
-                2.2 * s_way3[:, 0]
-                + 2.0 * s_way3[:, 2]
-                + 2.5 * s_way3[:, 4]
-                + 1.6 * (s_way3[:, 3] * s_way3[:, 5])
-                + 1.4 * (s_way3[:, 0] * s_way3[:, 8])
+                2.2 * s_way3[:, 0] + 2.0 * s_way3[:, 2] + 2.5 * s_way3[:, 4]
+                + 1.6 * (s_way3[:, 3] * s_way3[:, 5]) + 1.4 * (s_way3[:, 0] * s_way3[:, 8])
             )
-            trap_active = (severe_trap >= 1.95).to(pooled.dtype)
-            base_clean_margin = (zb_j[:, 0] - zb_j[:, 1]).detach().clamp(min=0.0)
+            trap_active = (severe_trap >= 1.95).astype(pooled.dtype)
+            base_clean_margin = np.clip(zb_j[:, 0] - zb_j[:, 1], 0.0, None)
             override_mag = (0.5 * base_clean_margin + severe_trap) * trap_active
-            trap_shift = torch.stack([-override_mag, override_mag], dim=-1)
-
-            out["junk"] = zb_j + has_w23 * (scale_j * unc_j * j_gate * j_delta + trap_shift)
-
+            trap_shift = np.stack([-override_mag, override_mag], axis=-1)
+            out["junk"] = zb_j + has_w23 * (learned + trap_shift)
         return out
 
     def evaluate_swarm(
@@ -242,10 +457,7 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
         swarm: dict[str, Any] | None = None,
         wanted_prob: float = 1.0,
     ) -> dict[str, Any]:
-        """Compute swarm completion viability, fake-seeder honeypot risk, and Way-2/Way-3 features
-        using the trained neural `swarm_adapter.pt` layers.
-        Strictly preserves `category_pred` regardless of seeder count (0% category flip guarantee).
-        """
+        """Compute swarm viability and honeypot risk without changing category predictions."""
         if isinstance(title, dict):
             row_in = title
             eff_sw = swarm if swarm is not None else row_in.get("swarm")
@@ -254,11 +466,11 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
             l_val = int(leechers if leechers is not None else ((eff_sw or {}).get("tracker_leechers") or (eff_sw or {}).get("dht_leechers") or 0))
             c_val = int(completed or ((eff_sw or {}).get("tracker_completed") or 0))
             norm_sources = []
-            for s in (raw_srcs or []):
-                if isinstance(s, dict):
-                    norm_sources.append(s)
-                elif isinstance(s, str):
-                    norm_sources.append({"source": s, "seeders": s_val, "leechers": l_val, "completed": c_val})
+            for source in (raw_srcs or []):
+                if isinstance(source, dict):
+                    norm_sources.append(source)
+                elif isinstance(source, str):
+                    norm_sources.append({"source": source, "seeders": s_val, "leechers": l_val, "completed": c_val})
             row = {
                 "name": str(row_in.get("name") or ""),
                 "size": int(row_in.get("size") or total_size_bytes or 0),
@@ -275,11 +487,11 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
             l_val = int(leechers or 0)
             c_val = int(completed or 0)
             norm_sources = []
-            for s in (sources or []):
-                if isinstance(s, dict):
-                    norm_sources.append(s)
-                elif isinstance(s, str):
-                    norm_sources.append({"source": s, "seeders": s_val, "leechers": l_val, "completed": c_val})
+            for source in (sources or []):
+                if isinstance(source, dict):
+                    norm_sources.append(source)
+                elif isinstance(source, str):
+                    norm_sources.append({"source": source, "seeders": s_val, "leechers": l_val, "completed": c_val})
             row = {
                 "name": str(title),
                 "size": int(total_size_bytes or 0),
@@ -314,35 +526,35 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
 
         p_junk_adapter = float(p_junk_neural)
         adapter_junk_delta = 0.0
-        if torch is not None and nn is not None and hasattr(self, "junk_encoder"):
-            with torch.no_grad():
-                pj_clamped = min(max(float(p_junk_neural), 1e-6), 1.0 - 1e-6)
-                j_logit = math.log(pj_clamped / (1.0 - pj_clamped))
-                dev = next(self.parameters()).device
-                zb_junk = torch.tensor([[0.0, j_logit]], dtype=torch.float32, device=dev)
-                z_in: dict[str, torch.Tensor] = {"junk": zb_junk}
-                if base_logits:
-                    for hk, hv in base_logits.items():
-                        t_hv = torch.as_tensor(hv, dtype=torch.float32, device=dev)
-                        if t_hv.ndim == 1:
-                            t_hv = t_hv.unsqueeze(0)
-                        z_in[hk] = t_hv
-                t_pooled = (
-                    torch.as_tensor(pooled, dtype=torch.float32, device=dev).reshape(1, self.d_pooled)
-                    if pooled is not None
-                    else torch.zeros((1, self.d_pooled), dtype=torch.float32, device=dev)
-                )
-                t_side21 = (
-                    torch.as_tensor(side21, dtype=torch.float32, device=dev).reshape(1, self.d_side21)
-                    if side21 is not None
-                    else torch.zeros((1, self.d_side21), dtype=torch.float32, device=dev)
-                )
-                t_w2 = torch.tensor([w2], dtype=torch.float32, device=dev)
-                t_w3 = torch.tensor([w3_for_adapter], dtype=torch.float32, device=dev)
-                z_out = self.forward(t_pooled, t_side21, z_in, t_w2, t_w3)
-                probs_j = TF.softmax(z_out["junk"], dim=-1)
-                p_junk_adapter = float(probs_j[0, 1].item())
-                adapter_junk_delta = float((z_out["junk"][0, 1] - zb_junk[0, 1]).item())
+        if self._active:
+            pj_clamped = min(max(float(p_junk_neural), 1e-6), 1.0 - 1e-6)
+            j_logit = math.log(pj_clamped / (1.0 - pj_clamped))
+            zb_junk = np.array([[0.0, j_logit]], dtype=np.float32)
+            z_in: dict[str, np.ndarray] = {"junk": zb_junk}
+            if base_logits:
+                for head, values in base_logits.items():
+                    array = _as_numpy(values)
+                    if array.ndim == 1:
+                        array = np.expand_dims(array, 0)
+                    z_in[head] = array
+            array_pooled = (
+                _as_numpy(pooled).reshape(1, self.d_pooled)
+                if pooled is not None else np.zeros((1, self.d_pooled), dtype=np.float32)
+            )
+            array_side21 = (
+                _as_numpy(side21).reshape(1, self.d_side21)
+                if side21 is not None else np.zeros((1, self.d_side21), dtype=np.float32)
+            )
+            z_out = self.forward(
+                array_pooled,
+                array_side21,
+                z_in,
+                np.asarray([w2], dtype=np.float32),
+                np.asarray([w3_for_adapter], dtype=np.float32),
+            )
+            probs_j = self._softmax(z_out["junk"])
+            p_junk_adapter = float(probs_j[0, 1])
+            adapter_junk_delta = float(z_out["junk"][0, 1] - zb_junk[0, 1])
 
         zero_seed_contrib = float(w3[0]) * 0.28 if attenuate_zero_seed else float(w3[0]) * 0.65
         trap_score = max(core_trap, zero_seed_contrib)
@@ -350,7 +562,7 @@ class SwarmResidualAdapter(nn.Module if nn is not None else object):  # type: ig
             trap_score = max(trap_score, 0.95)
         p_honeypot = min(1.0, max(float(p_junk_neural), p_junk_adapter, trap_score))
         return {
-            "category": category_pred,  # Invariant to seeders == 0 (Way-4 Causal Separation)
+            "category": category_pred,
             "viability_prob": round(float(viability.viability_prob), 4),
             "viability_tier": viability.viability_tier,
             "swarm_viability_score": round(float(viability.viability_prob), 4),

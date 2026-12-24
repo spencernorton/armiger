@@ -115,42 +115,49 @@ def _fold_potion_128d(vec256: np.ndarray) -> List[float]:
     return [round(float(x), 6) for x in v128]
 
 
-def _extract_wire_surface(name: str, surf: Any, *, is_anime: bool) -> Tuple[Dict[str, Any], List[int]]:
-    clean_title = (getattr(surf, "clean_title_raw", "") or getattr(surf, "clean_title_norm", "") or "").strip()
-    if not clean_title:
-        clean_title = name.strip()[:120]
-    raw_b = name.encode("utf-8", errors="replace")
-    sb, eb = 0, len(raw_b)
-    if clean_title:
-        idx = name.lower().find(clean_title.lower())
-        if idx >= 0:
-            sb = len(name[:idx].encode("utf-8", errors="replace"))
-            eb = len(name[: idx + len(clean_title)].encode("utf-8", errors="replace"))
-    wire: Dict[str, Any] = {"title": clean_title}
-    yr = getattr(surf, "year", None)
-    if yr is None:
-        m_yr = _RE_YEAR.search(name)
-        if m_yr:
-            yr = int(m_yr.group(1))
-    if isinstance(yr, int) and 1800 <= yr <= 2200:
-        wire["year"] = yr
+def _title_byte_span(name: str, title: str) -> List[int]:
+    """UTF-8 offsets of `title` in `name`, whatever separators the name uses; the whole name if it is not there."""
+    words = re.findall(r"\w+", title.replace("_", " "))[:60]
+    m = re.search(r"[\W_]+".join(map(re.escape, words)), name, re.I) if words else None
+    start, end = m.span() if m else (0, len(name))
+    return [len(name[:k].encode("utf-8", errors="replace")) for k in (start, end)]
+
+
+def _extract_wire_surface(
+    name: str, surf: Any, *, is_anime: bool, parsed: Optional[Mapping[str, Any]] = None
+) -> Tuple[Dict[str, Any], List[int]]:
+    """Title, year, season and episodes for DH-Waypoint's catalogue lookup.
+
+    Films and shows use the release parser's reading (`parsed`); other categories keep the grouping surface.
+    """
+    read = parsed if parsed and parsed.get("title") and getattr(surf, "category", "") in ("movie", "tv_show") else None
+    if read is not None:
+        clean_title, yr = str(read["title"]), read.get("year")
     else:
-        wire["year"] = 0
+        clean_title = (getattr(surf, "clean_title_raw", "") or getattr(surf, "clean_title_norm", "") or "").strip() or name.strip()[:120]
+        yr = getattr(surf, "year", None)
+        if yr is None and (m_yr := _RE_YEAR.search(name)):
+            yr = int(m_yr.group(1))
+    wire: Dict[str, Any] = {"title": clean_title, "year": yr if isinstance(yr, int) and 1800 <= yr <= 2200 else 0}
     m_res = _RE_RES.search(name)
     if m_res:
         res = m_res.group(1).lower()
         wire["video_resolution"] = "2160p" if res == "4k" else res
-    m_s = _RE_SEASON.search(name)
-    if m_s:
-        s_val = int(m_s.group(1) or m_s.group(2))
-        if 0 <= s_val <= 200:
-            wire["season"] = s_val
-    eps = [int(x) for x in _RE_EP.findall(name) if 0 <= int(x) <= 9999]
+    season = eps = None
+    if read is not None:
+        season, first = read.get("season"), read.get("episode")
+        if first is not None:
+            eps = range(int(first), int(read.get("episode_end") or first) + 1)
+    elif m_s := _RE_SEASON.search(name):
+        season = int(m_s.group(1) or m_s.group(2))
+        eps = sorted({int(x) for x in _RE_EP.findall(name)})
+    if isinstance(season, int) and 0 <= season <= 200:
+        wire["season"] = season
     if eps:
-        wire["episodes"] = sorted(set(eps))[:64]
+        wire["episodes"] = [e for e in eps if 0 <= e <= 9999][:64]
     if is_anime:
         wire["is_anime"] = True
-    return wire, [sb, eb]
+    return wire, _title_byte_span(name, clean_title)
 
 
 class Gen4PredictionResult:
@@ -246,7 +253,7 @@ class Gen4PredictionResult:
         sc_probs = _norm_prob_dict({"allowed_type": p_scope_allow, "excluded": 1.0 - p_scope_allow})
 
         surf = full["surface"]
-        ext_wire, span_bytes = _extract_wire_surface(nm, surf, is_anime=(an_label == "anime"))
+        ext_wire, span_bytes = _extract_wire_surface(nm, surf, is_anime=(an_label == "anime"), parsed=pred.get("parsed_release"))
         title_str = str(ext_wire.get("title") or "")
         junk_source = str(pred.get("junk_source") or "clean")
         is_p2 = bool(pred.get("is_policy2"))
@@ -260,6 +267,8 @@ class Gen4PredictionResult:
             span_obj["year"] = int(ext_wire["year"])
         if ext_wire.get("video_resolution"):
             span_obj["res"] = str(ext_wire["video_resolution"])
+        if cat_label == "tv_show":
+            span_obj.update({k: ext_wire[k] for k in ("season", "episodes") if k in ext_wire})
 
         self._payload: Dict[str, Any] = {
             "category": cat_label,
@@ -411,7 +420,7 @@ class V4Gen4UltraPipelineAdapter:
                 "trace_mmgl": {"gated": True, "version": "mmgl_v4", "reason": "safety_or_adult_or_junk"},
             }
         nm = str(raw_row.get("name") or "")
-        ext_wire, span_bytes = _extract_wire_surface(nm, full["surface"], is_anime=bool(pred["is_anime"]))
+        ext_wire, span_bytes = _extract_wire_surface(nm, full["surface"], is_anime=bool(pred["is_anime"]), parsed=pred.get("parsed_release"))
         need_embed = bool(raw_row.get("_mmgl_need_embed")) or str(raw_row.get("_mmgl_stage") or "") == "embed"
         need_match = bool(raw_row.get("_mmgl_need_match")) or str(raw_row.get("_mmgl_stage") or "") == "match"
 

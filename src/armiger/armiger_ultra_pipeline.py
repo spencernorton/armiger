@@ -367,6 +367,14 @@ RULE_EVIDENCE_HINT: Dict[str, int] = {
 WORD_SPLIT_RE = re.compile(r"[^a-zA-Z0-9]+")
 
 
+def _file_sha256(path: Path) -> str:
+    try:
+        from .artifacts import sha256_file
+    except ImportError:
+        from artifacts import sha256_file
+    return sha256_file(path)
+
+
 try:
     from .armiger_inference import (
         ArmigerStandaloneONNX,
@@ -796,7 +804,7 @@ class ArmigerUltraPipeline:
         # 4. Plugin #3: ZeroCueCatalog (`zero_cue_plugin.py` + `validated_zero_cue_catalog.json`)
         self._zero_cue_catalog: Optional[ZeroCueCatalogPlugin] = zero_cue_catalog
         self._catalog_json_path = self.model_dir / "validated_zero_cue_catalog.json"
-        if preload_catalog and self._zero_cue_catalog is None and self._catalog_json_path.exists():
+        if preload_catalog and self._gen4_adapter is None and self._zero_cue_catalog is None and self._catalog_json_path.exists():
             self._zero_cue_catalog = ZeroCueCatalogPlugin(self._catalog_json_path)
 
         # 5. Plugin #4: AudioLanguageGuard (`audio_language_guard.py`)
@@ -848,6 +856,12 @@ class ArmigerUltraPipeline:
             canary_validator=canary_validator,
             offline=offline,
         )
+        if self._gen4_adapter is not None and sys.platform.startswith("linux"):
+            try:
+                import ctypes
+                ctypes.CDLL(None).malloc_trim(0)  # hand the memory that loading freed back to the system
+            except (AttributeError, OSError):
+                pass
 
     # -----------------------------------------------------------------
     # Factory Classmethods (`from_Directory`, `from_directory`, `from_pretrained`)
@@ -947,10 +961,15 @@ class ArmigerUltraPipeline:
 
         try:
             import onnxruntime as ort
-            sess_opts = ort.SessionOptions()
-            sess_opts.intra_op_num_threads = min(4, os.cpu_count() or 1)
-            providers = ["CPUExecutionProvider"]
-            session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+            try:
+                from .artifacts import onnx_session_options
+            except ImportError:
+                from artifacts import onnx_session_options
+            session = ort.InferenceSession(
+                str(onnx_path),
+                sess_options=onnx_session_options(ort),
+                providers=["CPUExecutionProvider"],
+            )
             return session, onnx_path
         except Exception as exc:
             if not allow_synthetic_fallback:
@@ -1834,35 +1853,44 @@ class ArmigerUltraPipeline:
         weight_names = ["calibration.json", "vocab.json", "config.json", "armiger.int8.onnx"]
         if self.variant not in ("int8", "cpu", "armiger"):
             weight_names.extend(["armiger_ultra.fp32.onnx", "swarm_adapter.pt"])
-        files_map: Dict[str, bytes] = {}
-        for wname in weight_names:
-            p = target_dir / wname
-            if p.is_file():
-                try:
-                    files_map[wname] = p.read_bytes()
-                except OSError:
-                    pass
-        if not files_map:
+        paths = []
+        for name in weight_names:
+            path = target_dir / name
+            if path.is_file():
+                paths.append((name, path))
+        if not paths:
             return hashlib.sha256(str(target_dir).encode("utf-8")).hexdigest()
-        try:
+
+        piece_length = 262144
+        pending = bytearray()
+        piece_hashes = []
+        total_bytes = 0
+        completed_files = 0
+        for _name, path in sorted(paths):
+            checkpoint = (total_bytes, len(piece_hashes), bytes(pending))
             try:
-                from oci_sqlite_catalog import build_torrent_bundle
-            except ImportError:
-                from armiger.oci_sqlite_catalog import build_torrent_bundle
-            bobj = build_torrent_bundle(
-                bundle_name=f"armiger-weights-{self.variant}-v5.0.0",
-                files_map=files_map,
-                pubkey_32=b"\x00" * 32,
-                salt=f"armiger:weights:{self.variant}".encode("utf-8"),
-                seq=1,
-            )
-            return bobj.merkle_root_hex
-        except Exception:
-            h = hashlib.sha256()
-            for k in sorted(files_map):
-                h.update(k.encode("utf-8"))
-                h.update(hashlib.sha256(files_map[k]).digest())
-            return h.hexdigest()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(piece_length), b""):
+                        pending.extend(chunk)
+                        total_bytes += len(chunk)
+                        while len(pending) >= piece_length:
+                            piece_hashes.append(hashlib.sha256(pending[:piece_length]).digest())
+                            del pending[:piece_length]
+            except OSError:
+                total_bytes = checkpoint[0]
+                piece_hashes = piece_hashes[:checkpoint[1]]
+                pending = bytearray(checkpoint[2])
+            else:
+                completed_files += 1
+        if completed_files == 0:
+            return hashlib.sha256(str(target_dir).encode("utf-8")).hexdigest()
+        if pending or total_bytes == 0:
+            piece_hashes.append(hashlib.sha256(pending).digest())
+        try:
+            from .oci_sqlite_catalog import _compute_piece_merkle_root
+        except ImportError:
+            from oci_sqlite_catalog import _compute_piece_merkle_root
+        return _compute_piece_merkle_root(piece_hashes)
 
     def _detect_initial_seq(self, target_dir: Path, initial_seq: Optional[int] = None) -> int:
         if initial_seq is not None:
@@ -1886,7 +1914,7 @@ class ArmigerUltraPipeline:
             onnx_p = target_dir / onnx_cand
             if onnx_p.is_file():
                 try:
-                    osha = hashlib.sha256(onnx_p.read_bytes()).hexdigest()
+                    osha = _file_sha256(onnx_p)
                     if osha in (
                         "6f94aef676e5bec4968378437769cfdc768fefcc6a21854b8319b33456ebd2ec",
                         "c0e96936038988c7465b7fe041c4dc3c92df5a8cb4f56c2666271cd4d3e79420",
@@ -1929,7 +1957,7 @@ class ArmigerUltraPipeline:
         self._verified_ledger: List[Dict[str, Any]] = []
         self._telemetry_seq = 0
         self._onnx_model_sha256: str = (
-            hashlib.sha256(self.onnx_path.read_bytes()).hexdigest()
+            _file_sha256(self.onnx_path)
             if getattr(self, "onnx_path", None) is not None and self.onnx_path.is_file()
             else ""
         )
@@ -2264,7 +2292,8 @@ class ArmigerUltraPipeline:
         h.update(json.dumps(cal, sort_keys=True, default=float).encode("utf-8"))
         for name, tensor in sorted(self._adapter_tensors().items()):
             h.update(name.encode("utf-8"))
-            h.update(tensor.detach().cpu().numpy().astype("<f4").tobytes())
+            array = tensor.detach().cpu().numpy() if hasattr(tensor, "detach") else tensor
+            h.update(np.asarray(array, dtype="<f4").tobytes())
         if self._zero_cue_catalog is not None:
             catalog = self._zero_cue_catalog.catalog
             for map_name, key in sorted(self._dht_touched_catalog_keys):
@@ -2287,7 +2316,10 @@ class ArmigerUltraPipeline:
                 float(self.safety_gate.junk_threshold),
                 float(self.safety_gate.scope_threshold),
             ),
-            "adapter_state": {k: v.detach().clone() for k, v in self._adapter_tensors().items()},
+            "adapter_state": {
+                key: value.detach().clone() if hasattr(value, "detach") else value.copy()
+                for key, value in self._adapter_tensors().items()
+            },
             "onnx_session": self.onnx_session,
             "onnx_output_names": list(self._onnx_output_names),
             "onnx_model_sha256": str(getattr(self, "_onnx_model_sha256", "")),
@@ -2316,7 +2348,11 @@ class ArmigerUltraPipeline:
          self.safety_gate.junk_threshold,
          self.safety_gate.scope_threshold) = snap["safety_gate"]
         if snap["adapter_state"]:
-            self.swarm_adapter.load_state_dict({k: v.clone() for k, v in snap["adapter_state"].items()}, strict=True)
+            restored = {
+                key: value.clone() if hasattr(value, "clone") else value.copy()
+                for key, value in snap["adapter_state"].items()
+            }
+            self.swarm_adapter.load_state_dict(restored, strict=True)
         if "onnx_session" in snap:
             self.onnx_session = snap["onnx_session"]
         if "onnx_output_names" in snap:
@@ -2357,17 +2393,16 @@ class ArmigerUltraPipeline:
             applied.append("calibration_delta")
 
         if "swarm_adapter_safetensors_delta" in components:
-            if not hasattr(self.swarm_adapter, "named_parameters"):
-                raise DHTUpdateRejected("adapter_runtime_unavailable")
-            import torch
-
-            tensors = dict(self.swarm_adapter.named_parameters())
-            tensors.update(dict(self.swarm_adapter.named_buffers()))
+            tensors = self._adapter_tensors()
+            arrays = {
+                name: value.detach().cpu().numpy() if hasattr(value, "detach") else value
+                for name, value in tensors.items()
+            }
             deltas = components["swarm_adapter_safetensors_delta"]
             for name, d in deltas.items():  # validate everything before touching any weight
-                if name not in tensors:
+                if name not in arrays:
                     raise DHTUpdateRejected(f"adapter_delta_unknown_tensor:{name}")
-                if tuple(d.shape) != tuple(tensors[name].shape):
+                if tuple(d.shape) != tuple(arrays[name].shape):
                     raise DHTUpdateRejected(f"adapter_delta_shape_mismatch:{name}")
                 if not np.all(np.isfinite(d)):
                     raise DHTUpdateRejected(f"adapter_delta_not_finite:{name}")
@@ -2379,19 +2414,25 @@ class ArmigerUltraPipeline:
                     or name == "head_scales.category"
                 ) and max_d > 5.0:
                     raise DHTUpdateRejected(f"adapter_delta_extreme_category_weight_rejected:{name}:{max_d:.4f}>5.0")
-            with torch.no_grad():
-                for name, d in deltas.items():
-                    tensors[name].add_(torch.from_numpy(np.ascontiguousarray(d)).to(tensors[name].dtype))
+            for name, d in deltas.items():
+                self.swarm_adapter.state[name] = arrays[name] + d
+            self.swarm_adapter._refresh_active()
             applied.append("swarm_adapter_safetensors_delta")
 
         if "onnx_model_bytes" in components:
             raw_onnx = bytes(components["onnx_model_bytes"])
             try:
                 import onnxruntime as ort
+                try:
+                    from .artifacts import onnx_session_options
+                except ImportError:
+                    from artifacts import onnx_session_options
 
-                sess_opts = ort.SessionOptions()
-                sess_opts.intra_op_num_threads = min(4, os.cpu_count() or 1)
-                new_sess = ort.InferenceSession(raw_onnx, sess_options=sess_opts, providers=["CPUExecutionProvider"])
+                new_sess = ort.InferenceSession(
+                    raw_onnx,
+                    sess_options=onnx_session_options(ort),
+                    providers=["CPUExecutionProvider"],
+                )
                 out_names = [o.name for o in new_sess.get_outputs()]
             except Exception as exc:  # noqa: BLE001
                 raise DHTUpdateRejected(f"onnx_session_load_failed:{type(exc).__name__}:{exc}") from None
@@ -2946,7 +2987,7 @@ class ArmigerUltraPipeline:
                     cand_onnx_session = loaded_sess
                     cand_onnx_path = loaded_path
                     cand_onnx_out_names = out_names
-                    cand_onnx_sha = hashlib.sha256(loaded_path.read_bytes()).hexdigest()
+                    cand_onnx_sha = _file_sha256(loaded_path)
                 elif not (self.allow_synthetic_fallback and self.onnx_session is None):
                     raise ValueError("Overlay ONNX session failed to load")
 
@@ -3337,7 +3378,7 @@ class ArmigerUltraPipeline:
                     cand_onnx_session = loaded_sess
                     cand_onnx_path = loaded_path
                     cand_onnx_out_names = out_names
-                    cand_onnx_sha = hashlib.sha256(loaded_path.read_bytes()).hexdigest()
+                    cand_onnx_sha = _file_sha256(loaded_path)
                 except Exception as exc:
                     if not (self.allow_synthetic_fallback and self.onnx_session is None):
                         raise DHTUpdateRejected(f"candidate_onnx_load_failed:{exc}") from exc
@@ -3350,6 +3391,8 @@ class ArmigerUltraPipeline:
             cand_swarm_adapter = self.swarm_adapter
             if "swarm_adapter.pt" in files_map and (stage_dir / "swarm_adapter.pt").is_file():
                 cand_swarm_adapter = SwarmResidualAdapter.from_pretrained(stage_dir / "swarm_adapter.pt")
+                if getattr(self.swarm_adapter, "_active", False) and not cand_swarm_adapter._active:
+                    raise DHTUpdateRejected("candidate_swarm_adapter_unreadable")
 
             cand_catalog = self._zero_cue_catalog
             cand_catalog_path = self._catalog_json_path

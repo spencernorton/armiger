@@ -199,6 +199,24 @@ def classify(stack, connector=None):
                  **({"malformed_classification": malformed} if connector else {})}
 
 
+def waypoint(url):
+    """Answer one DH-Waypoint processor job with the real model."""
+    manifest = request(url + "/v1/manifest")
+    assert manifest["contract"] == "dh-waypoint.processor.v1", manifest
+    deadline = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+    result = request(url + "/v1/process", {
+        "contract": manifest["contract"], "processor": manifest["processor"],
+        "job_id": "1" * 64, "input_revision": "2" * 64, "pipeline_revision": "3" * 64,
+        "configuration_digest": "4" * 64, "configuration": {}, "deadline": deadline,
+        "stage": "classify", "capabilities": manifest["capabilities"],
+        "input": {"info_hash": ITEM["infoHash"], "name": ITEM["name"], "size": ITEM["size"], "files": ITEM["files"]}})
+    assert result["outcome"] == "completed", result
+    proposal = result["proposal"]
+    assert proposal["content_type"] == "movie", result
+    assert (proposal["extraction"]["title"], proposal["extraction"]["year"]) == ("Tears of Steel", 2012), result
+    return {"manifest": manifest, "result": result}
+
+
 def rats_sql(stack, sql):
     code = """import json,sys
 sys.path.insert(0,'/opt/connectors/rats-search')
@@ -230,7 +248,13 @@ def bitmagnet(image, evidence):
         _, api = classify(stack, "bitmagnet")
         expected = {f"{i:040x}" for i in range(1, 351)} - {f"{i:040x}" for i in (325, 340)}
         def complete():
-            state = rows(url)
+            try:
+                state = rows(url)
+            except AssertionError as error:
+                # Bitmagnet's search fails like this when Armiger deletes an unsafe row while the search runs.
+                if "failed to hydrateHasOne" not in str(error):
+                    raise
+                return None
             return state if all("armiger-movie" in state.get(h, []) for h in expected) else None
         drained = eventually(complete, "all 350 burst records processed across 100-item polls", timeout=150)
         assert all(f"{i:040x}" not in drained for i in (325, 340)), "Unsafe fixture rows must be deleted"
@@ -327,7 +351,8 @@ def main():
     with Stack("standalone", args.image, args.evidence) as stack:
         stack.compose("up", "-d")
         stack.image_is_running(args.image)
-        _, result["standalone"] = classify(stack)
+        url, result["standalone"] = classify(stack)
+        result["standalone"]["dh_waypoint"] = waypoint(url)
     result["bitmagnet"] = bitmagnet(args.image, args.evidence)
     with Stack("rats-search", args.image, args.evidence, args.rats_image, http_only=not args.rats_image) as stack:
         stack.compose("up", "-d", timeout=240)

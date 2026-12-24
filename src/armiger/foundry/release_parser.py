@@ -19,7 +19,6 @@ TRUST_FLAG_NAMES: tuple[tuple[int, str], ...] = (
 
 _RE_BRK_LEAD = re.compile(r"^\s*[\[\(【]([^\]\)】]{2,32})[\]\)】]\s*")
 _RE_YEAR = re.compile(r"(?<![0-9])(19[2-9][0-9]|20[0-3][0-9])(?![0-9]|[xX](?:1[0-9]|[2-9])[0-9]{2})")
-_RE_SE_SPAN = re.compile(r"(?i)\bS(\d{1,2})(?:[._ -]?E(\d{1,3})(?:[._ -]?E?(\d{1,3}))?)?\b")
 _RE_RES = re.compile(r"(?i)\b(2160p|4k|uhd|1080p|1080i|720p|576p|480p)\b")
 _RE_SRC = re.compile(
     r"(?i)\b(remux|blu-?ray|bdrip|brrip|web-?dl|webrip|hdtv|dvdrip|dvd[59]?|hdcam|camrip|cam|hdts|telesync|ts|screener|dvdscr)\b"
@@ -37,6 +36,10 @@ _RE_CUT_TITLE = re.compile(
 # Fansub numbering without SxxEyy: "Title - 04v2 [1080p]", "Title - 0892 ~ 1089 [Batch]". The number must end the
 # name or sit before a bracket, resolution or extension; years and "01 (2001)" film collections are not episodes.
 _NOT_YEAR = r"(?!(?:19|20)\d\d(?!\d))"
+# A second number is a range only after "-" or "E": in "S06E13.39.Differences" it belongs to the episode title.
+_RE_SE_SPAN = re.compile(
+    rf"(?i)(?<![a-z0-9])S(\d{{1,2}})(?:[\s._-]{{0,3}}E(\d{{1,4}})(?:v\d)?(?:(?:-(?:S\d{{1,2}})?E?|[\s._]?E){_NOT_YEAR}(\d{{1,4}})(?![a-z0-9]))?(?!\d)|(?![a-z0-9]))"
+)
 _RE_DASH_EP = re.compile(
     rf"(?i)[\s_.]-[\s_.]+{_NOT_YEAR}(?P<ep>\d{{2,4}})(?:v\d)?(?:\s*[-~]\s*{_NOT_YEAR}(?P<end>\d{{2,4}})(?:v\d)?)?"
     r"(?=[\s_.]*(?:$|[\[【](?!\s*(?:19|20)\d\d\s*[\]】])|\((?!\s*(?:19|20)\d\d\s*\))|(?:2160|1080|720|576|480)[pi]\b)"

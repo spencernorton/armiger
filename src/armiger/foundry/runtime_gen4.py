@@ -79,6 +79,7 @@ try:
     from armiger.foundry.release_parser import decode_trust_flags, parse_release_metadata
     from armiger.foundry.rust_core import ArmigerRustCore
     from armiger.foundry.schema import CAT11, CAT11_SCHEMA_SHA256
+    from armiger.foundry.title_reader import read_title, read_year
 except ImportError:
     from foundry_memory_guard import MemoryDriftGuard, bucket_len  # type: ignore
     from foundry_mmgl_v4 import group_works_mmgl_v4, parse_work_surface  # type: ignore
@@ -86,6 +87,7 @@ except ImportError:
     from foundry_release_parser import decode_trust_flags, parse_release_metadata  # type: ignore
     from foundry_rust_core import ArmigerRustCore  # type: ignore
     from foundry_schema import CAT11, CAT11_SCHEMA_SHA256  # type: ignore
+    from foundry_title_reader import read_title, read_year  # type: ignore
 
 AUDIO_LABELS = ("english", "non_english", "na")
 _RE_LEX_WORD = re.compile(r"[a-z0-9\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,20}")
@@ -151,6 +153,19 @@ def _encode_bytes_batch(texts: Sequence[str], buckets: Sequence[int]) -> np.ndar
     return arr
 
 
+def _as_trained(row: dict[str, Any]) -> dict[str, Any]:
+    """The row as the networks were trained on it: a single-file torrent has no file list of its own.
+
+    DH-Waypoint sends such a torrent as one file whose path is the torrent name, which would count the name twice.
+    """
+    files = row.get("files") or []
+    if len(files) != 1:
+        return row
+    f = files[0]
+    path = str((f.get("path") or f.get("p") or "") if isinstance(f, dict) else f)
+    return {**row, "files": []} if path.strip("/") == str(row.get("name") or "").strip("/") else row
+
+
 class ArmigerFoundryGen4Runtime:
     """Complete Gen-4 inference runtime with fail-closed safety, Cert-2 P(x), and decoupled digests."""
 
@@ -211,10 +226,9 @@ class ArmigerFoundryGen4Runtime:
         anidb_p = self.model_dir / "anidb_hash_v45.bin"
         self._has_anidb = bool(anidb_p.is_file() and self.rust.load_anidb_hashset(anidb_p))
 
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = int(intra_threads)
-        so.inter_op_num_threads = 1
-        so.enable_cpu_mem_arena = False
+        from armiger.artifacts import onnx_session_options
+        so = onnx_session_options(ort)
+        so.intra_op_num_threads = max(1, int(intra_threads))
         self.s_tier0 = ort.InferenceSession(str(self.model_dir / "armiger_core_tier0_gen4.int8.onnx"), sess_options=so, providers=["CPUExecutionProvider"])
         self.s_tier1 = ort.InferenceSession(str(self.model_dir / "armiger_core_tier1_gen4.int8.onnx"), sess_options=so, providers=["CPUExecutionProvider"])
         s25_p = self.model_dir / "armiger_stage25_specialist_gen5.int8.onnx"
@@ -525,10 +539,8 @@ class ArmigerFoundryGen4Runtime:
             return 0.0
         return float(np.max(self._s_rider.run(None, {"X": np.asarray(feats, dtype=np.float32)})[0]))
 
-    def _predict_chunk(
-        self, rows: Sequence[dict[str, Any]], *, include_full_heads: bool = False, chunk_offset: int = 0
-    ) -> tuple[list[dict[str, Any]], list[Any], np.ndarray]:
-        n = len(rows)
+    def _core_networks(self, rows: Sequence[dict[str, Any]]) -> tuple[Any, ...]:
+        """Features and Tier-0/Tier-1 logits, then the uncalibrated category index and the rows Tier-1 decided."""
         if self.gen45_mode and getattr(self.rust, "_has_v45", False):
             rf = self.rust.featurize_batch_v45(rows)
         else:
@@ -599,6 +611,43 @@ class ArmigerFoundryGen4Runtime:
             j_log[hard_idx] = jd
             a_log[hard_idx] = ad
             ad_log[hard_idx] = add
+        return rf, lex_core, c_log, j_log, a_log, ad_log, h0, raw_neural_cat_idxs, hard_mask
+
+    def _inspect_full_rows(
+        self,
+        raw_rows: Sequence[dict[str, Any]],
+        rows: Sequence[dict[str, Any]],
+        potion_core: np.ndarray,
+        is_cws: list[bool],
+        is_clean_creative: Callable[[int, int, int], bool],
+    ) -> list[dict[str, Any]]:
+        """Safety verdicts for the rows as they arrived, also where the networks read one without its single file."""
+        folded = [i for i in range(len(rows)) if rows[i] is not raw_rows[i]]
+        if not folded:
+            return self._run_safety_batch(raw_rows, potion_core, is_cws)
+        feat = self.rust.featurize_batch_v45 if self.gen45_mode and getattr(self.rust, "_has_v45", False) else self.rust.featurize_batch
+        potion_core = potion_core.copy()
+        potion_core[folded] = feat([raw_rows[i] for i in folded])["potion_core"]
+        for i in folded:
+            is_cws[i] = False
+        verdicts = self._run_safety_batch(raw_rows, potion_core, is_cws)
+        # The clean-work grace only ever lifts a block, so only these few rows need it, and it must come from the full row too.
+        strict = [i for i in folded if verdicts[i]["is_safety_blocked"]]
+        if strict:
+            full = [raw_rows[i] for i in strict]
+            core = self._core_networks(full)
+            cws = [is_clean_creative(i, int(c), int(j)) for i, c, j in zip(strict, core[7], np.argmax(core[3], axis=1))]
+            for i, verdict in zip(strict, self._run_safety_batch(full, potion_core[strict], cws)):
+                verdicts[i] = verdict
+        return verdicts
+
+    def _predict_chunk(
+        self, rows: Sequence[dict[str, Any]], *, include_full_heads: bool = False, chunk_offset: int = 0
+    ) -> tuple[list[dict[str, Any]], list[Any], np.ndarray]:
+        n = len(rows)
+        # `raw_rows` is what arrived: payload policy, safety rules and titles read it. The networks read `rows`.
+        raw_rows, rows = rows, [_as_trained(r) for r in rows]
+        rf, lex_core, c_log, j_log, a_log, ad_log, h0, raw_neural_cat_idxs, hard_mask = self._core_networks(rows)
 
         # Calibrated live-prior Core & Anime logits (exact Bayes prior alignment + sparse lexical residual)
         c_cal = c_log / self.cat_temp + self.cat_prior_bias
@@ -698,21 +747,22 @@ class ArmigerFoundryGen4Runtime:
                 total_size=int(r.get("size") or 0),
                 rider_score_fn=self._rider_fn if self._s_rider is not None else None,
             )
-            for r in rows
+            for r in raw_rows
         ]
         # Fail-closed safety: clean creative-work grace uses strictly uncalibrated raw neural category
         # so core prior-calibration scalars can NEVER weaken Safety Tier-2 quarantine or bypass safety_digest!
-        is_cws = [
-            (CAT11[int(raw_neural_cat_idxs[i])] in ("movie", "tv_show", "music", "ebook", "audiobook", "comic"))
-            and not (bool(p2_list[i]["is_policy2"]) or int(jnk_idxs[i]) == 1)
-            for i in range(n)
-        ]
+        def is_clean_creative(i: int, cat_idx: int, jnk_idx: int) -> bool:
+            return CAT11[cat_idx] in ("movie", "tv_show", "music", "ebook", "audiobook", "comic") and not (
+                bool(p2_list[i]["is_policy2"]) or jnk_idx == 1
+            )
+
+        is_cws = [is_clean_creative(i, int(raw_neural_cat_idxs[i]), int(jnk_idxs[i])) for i in range(n)]
         # Fail-closed batched Safety Plane-0 + Tier-2 v6 inspection (1 ONNX call per chunk!)
-        saf_list = self._run_safety_batch(rows, rf["potion_core"], is_cws)
+        saf_list = self._inspect_full_rows(raw_rows, rows, rf["potion_core"], is_cws, is_clean_creative)
 
         results: list[dict[str, Any]] = []
         surfaces = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(raw_rows):
             cat_idx = int(cat_idxs[i])
             cat = CAT11[cat_idx]
             p2 = p2_list[i]
@@ -763,7 +813,16 @@ class ArmigerFoundryGen4Runtime:
             if self.gen45_mode:
                 t_mask = int(rf["trust_flags"][i]) if "trust_flags" in rf else 0
                 rec["trust_flags"] = decode_trust_flags(t_mask)
-                rec["parsed_release"] = parse_release_metadata(str(r.get("name") or ""), trust_mask=t_mask, is_tv=is_anime or cat == "tv_show")
+                raw_name = str(r.get("name") or "")
+                is_tv = is_anime or cat == "tv_show"
+                parsed = rec["parsed_release"] = parse_release_metadata(raw_name, trust_mask=t_mask, is_tv=is_tv)
+                if cat in ("movie", "tv_show") and (title := read_title(raw_name, r.get("files") or (), is_tv=is_tv)):
+                    parsed["title"] = title
+                    year = read_year(raw_name, title)
+                    if year is not None:
+                        parsed["year"] = year
+                    else:
+                        parsed.pop("year", None)
                 if stage25_routed[i]:
                     rec["stage25_routed"] = True
                 if self._grab_priors is not None:
@@ -793,7 +852,7 @@ class ArmigerFoundryGen4Runtime:
                             "matched": gp_keys,
                         }
                 if isinstance(self.mondrian_q05, dict):
-                    reg_k = "bare" if not (r.get("files") or []) else "with_files"
+                    reg_k = "with_files" if rows[i].get("files") else "bare"
                     qs = self.mondrian_q05.get(reg_k)
                     if isinstance(qs, list) and len(qs) == len(CAT11):
                         cset = [CAT11[j] for j in range(len(CAT11)) if (1.0 - float(p_cat[i, j])) <= float(qs[j])]

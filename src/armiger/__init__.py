@@ -1,7 +1,11 @@
 """Local metadata classification. Model files are downloaded separately."""
+import os
 from importlib import import_module
 
-__version__ = "5.0.3"
+# ONNX Runtime's official builds report usage to Microsoft unless this is set before they load.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
+__version__ = "5.1.0"
 _EXPORTS = {
     "ArmigerStandaloneONNX": "armiger_inference",
     "ArmigerONNXClassifier": "armiger_inference",

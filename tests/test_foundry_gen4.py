@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 import armiger
 from armiger import artifacts
 from armiger._r12_features_base import _episode_keys_from_text
-from armiger.foundry import CAT11, FOUNDRY_VERSION, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
+from armiger.foundry import CAT11, FOUNDRY_VERSION, ArmigerFoundryGen4Runtime, RustMmapMidxV3, V4Gen4UltraPipelineAdapter, parse_release_metadata
+from armiger.foundry.runtime_gen4 import _as_trained
 
 
 def test_foundry_v500_version_and_manifest():
-    assert armiger.__version__ == "5.0.3"
+    assert armiger.__version__ == "5.1.0"
     assert FOUNDRY_VERSION == "5.0.0"
     assert len(CAT11) == 11
     assert artifacts.MANIFEST["model_version"] == "5.0.0"
@@ -70,6 +74,8 @@ def test_foundry_gen5_live_if_rust_core_available():
         assert trap["honeypot_trap"]["is_honeypot_trap"] is True
     finally:
         ad.close()
+    runtime = ArmigerFoundryGen4Runtime(model_dir, intra_threads=2)
+    assert runtime.s_tier0.get_session_options().intra_op_num_threads == 2
 
 
 @pytest.mark.parametrize(
@@ -144,6 +150,27 @@ def test_episode_styles_agree_with_the_model_reader(name, season, episode, episo
 
 
 @pytest.mark.parametrize(
+    "name, season, episode, episode_end",
+    [
+        ("Example.Show.S01E1161.Some.Title.1080p.WEB-DL", 1, 1161, None),
+        ("Example Show S21E1089-1091 1080p WEB-DL", 21, 1089, 1091),
+        ("Example_Show_S02E05-E07_1080p.mkv", 2, 5, 7),
+        ("Example Show S02E03v2 VOSTFR 720p WEB x264", 2, 3, None),
+        ("Example.Show.S04E03HDTV.mp4", 4, 3, None),
+        ("示例节目S09E01-24", 9, 1, 24),
+        ("Example Show [S02E01-S02E22][BluRay.720p.x264]", 2, 1, 22),
+        ("Example.Show.S06E13.39.Differences.1080p.WEBRip.x264", 6, 13, None),
+        ("Example.Show.S14E06.201.HDTV.XviD-GRP", 14, 6, None),
+        ("Example.Show.S01E05-2024.1080p", 1, 5, None),
+        ("Example_Show_S02_2025_1080p", 2, None, None),
+    ],
+)
+def test_season_and_episode_marker_edges(name, season, episode, episode_end):
+    p = parse_release_metadata(name, is_tv=True)
+    assert (p.get("season"), p.get("episode"), p.get("episode_end")) == (season, episode, episode_end)
+
+
+@pytest.mark.parametrize(
     "name, season, episode",
     [
         ("Example Season 2 2008 1080p", 2, None),
@@ -161,3 +188,29 @@ def test_frame_size_is_not_a_year():
     assert "year" not in parse_release_metadata("[Group] Example Show - 04 (1920x1080 AAC).mkv")
     for name in ("Example.Race.2024x83.1080p", "Example.Race.2024x124.1080p", "Example Film 2024 [1920x1080]"):
         assert parse_release_metadata(name)["year"] == 2024
+
+
+def test_safety_judges_the_full_row_of_a_single_file_torrent():
+    """The networks read such a torrent without its file; every part of the safety verdict must still use it."""
+    seen = []
+
+    class Runtime:
+        gen45_mode = False
+        rust = SimpleNamespace(featurize_batch=lambda rows: {"potion_core": np.array([[len(r["files"])] for r in rows], np.float32)})
+
+        def _core_networks(self, rows):
+            seen.append(rows)
+            category = np.array([0 if r["name"] == "film.mkv" else 9 for r in rows])
+            return (None,) * 3 + (np.array([[1.0, 0.0]] * len(rows)),) + (None,) * 3 + (category, None)
+
+        def _run_safety_batch(self, rows, potion_core, is_cws):
+            assert potion_core[:, 0].tolist() == [len(r["files"]) for r in rows]
+            return [{"is_safety_blocked": r["name"] != "safe.mkv" and not clean} for r, clean in zip(rows, is_cws)]
+
+    raw = [{"name": n, "files": [{"path": n}]} for n in ("film.mkv", "other.mkv", "safe.mkv")] + [{"name": "pack", "files": []}]
+    networks_saw = [_as_trained(r) for r in raw]
+    verdicts = ArmigerFoundryGen4Runtime._inspect_full_rows(
+        Runtime(), raw, networks_saw, np.zeros((4, 1), np.float32), [False, True, False, True], lambda i, category, junk: category == 0 and junk == 0
+    )
+    assert [v["is_safety_blocked"] for v in verdicts] == [False, True, False, False]
+    assert seen == [raw[:2]]
